@@ -12,17 +12,18 @@ HALF_CELL = CELL_WIDTH // 2  # 616
 
 CAP_HEIGHT = 1490
 X_HEIGHT = 1118
-# Grow the line box equally at both ends. Extra lineGap would leave a gap
-# between the terminal glyphs. All eighth-block boundaries stay integral.
-CELL_HEIGHT = 2592
-BOX_MID_Y = CAP_HEIGHT // 2
-ASCENDER = BOX_MID_Y + CELL_HEIGHT // 2
-DESCENDER = BOX_MID_Y - CELL_HEIGHT // 2
+# Close to IBM Plex Mono's 1.30 em row, with room below the baseline
+# for consistent rounding at 13 and 16 px. Keep all leading inside the
+# cell so that box drawing and Powerline span the entire row.
+ASCENDER = 2041  # Preserve the space above stacked capital accents.
+DESCENDER = -615
+CELL_HEIGHT = ASCENDER - DESCENDER
+BOX_MID_Y = (ASCENDER + DESCENDER) // 2
 LINE_GAP = 0
-# Delimiters, operators and the terminal block share one vertical midpoint.
-OPERATOR_CENTER_Y = (ASCENDER + DESCENDER) // 2
-DELIMITER_HALF_HEIGHT = 880
-PAREN_OVERSHOOT = 20
+# Like Plex Mono, use a common height (~0.898 em) for bars and brackets.
+# Their optical axis sits slightly below the centre of the full cell.
+OPERATOR_CENTER_Y = 704
+DELIMITER_HALF_HEIGHT = 920
 # A single device pixel at 16 pt @2x. Keep link decoration distinct from "_".
 UNDERLINE_THICKNESS = UPM // 32
 UNDERLINE_POSITION = -460

@@ -6,6 +6,7 @@ import argparse
 import copy
 from io import BytesIO
 import json
+import math
 from pathlib import Path
 import shutil
 import subprocess
@@ -79,7 +80,6 @@ from metrics import (
     ITALIC_PIVOT_Y,
     LINE_GAP,
     OPERATOR_CENTER_Y,
-    PAREN_OVERSHOOT,
     STYLES,
     UNDERLINE_POSITION,
     UNDERLINE_THICKNESS,
@@ -88,8 +88,8 @@ from metrics import (
     StyleSpec,
 )
 
-VERSION = "1.214"
-RELEASE_VERSION = "1.2.14"
+VERSION = "1.215"
+RELEASE_VERSION = "1.2.15"
 VERSION_STR = f"Version {VERSION}; Inter Mono v{RELEASE_VERSION} (based on Inter v4.1)"
 OFL_COPYRIGHT = (
     "Copyright (c) 2016-2024 The Inter Project Authors (https://github.com/rsms/inter). "
@@ -868,11 +868,11 @@ def _validate_small_forms(font: TTFont, style: StyleSpec, path: Path) -> None:
         slash, *numbers = parts(cmap[ord(ch)])
         assert slash.bounds[1::2] == (0, CAP_HEIGHT), (path, ch)
         for upper in (True, False):
-            digit = next(p for p in numbers if (p.bounds[1] > OPERATOR_CENTER_Y) == upper)
+            digit = next(p for p in numbers if (p.bounds[1] > CAP_HEIGHT / 2) == upper)
             l, b, r, t = skia_bounds_unsheared(digit, style.shear)
             assert 375 <= r-l <= 470 and 680 <= t-b <= 725, (path, ch, digit.bounds)
             # Check actual clearance on the diagonal rather than bounding boxes.
-            dx = min(abs(x - HALF_CELL - (y-OPERATOR_CENTER_Y)*812/CAP_HEIGHT)
+            dx = min(abs(x - HALF_CELL - (y-CAP_HEIGHT/2)*812/CAP_HEIGHT)
                      for x, y in digit.points)
             assert dx > (100 if style.is_bold else 88), (path, ch, dx)
     for ch in "aªᵃₐа":
@@ -923,8 +923,6 @@ def _validate_optics(font: TTFont, path: Path) -> None:
             assert 0 <= l < r <= CELL_WIDTH and DESCENDER <= b < t <= ASCENDER, (
                 path, name, shape.bounds
             )
-    axis = (font["hhea"].ascent + font["hhea"].descent) / 2
-    assert axis == OPERATOR_CENTER_Y
     colon, semi = (sorted(p.bounds[1::2] for p in record_to_skia_path(outlines(ch)).contours)
                    for ch in ":;")
     assert len(colon) == len(semi) == 2 and colon[1] == semi[1], (path, colon, semi)
@@ -932,8 +930,8 @@ def _validate_optics(font: TTFont, path: Path) -> None:
     assert sum(bounds(":")[1::2]) == X_HEIGHT + 120, (path, colon)
     assert abs((colon[0][1] - colon[0][0]) - (colon[1][1] - colon[1][0])) <= 1, (path, colon)
     for ch in "()[]{}|‖":
-        half = DELIMITER_HALF_HEIGHT + (PAREN_OVERSHOOT if ch in "()" else 0)
-        assert bounds(ch)[1::2] == (axis-half, axis+half), f"{path}: delimiter {ch}"
+        assert bounds(ch)[1::2] == (OPERATOR_CENTER_Y - DELIMITER_HALF_HEIGHT,
+                                    OPERATOR_CENTER_Y + DELIMITER_HALF_HEIGHT), (path, ch)
     # Verify the actual arms, not only the outer bounds of the plus.
     arm = sorted({p[1] for _, pts in outlines("+") for p in pts if p})[1:-1]
     assert tuple(arm) == bounds("-")[1::2] == bounds("−")[1::2], path
@@ -1006,6 +1004,23 @@ def _validate_terminal_grid(font: TTFont, path: Path) -> None:
 
     def outline(cp: int):
         return draw_glyph_recording(glyphs, cmap[cp])
+
+    # At common terminal sizes, rounding the whole row and rounding its
+    # ascent/descent separately should put the bar on the same pixel centre.
+    _, bottom, _, top = rec_bounds_unsheared(outline(ord("|")))
+    for size in (13, 16):
+        scale = size / font["head"].unitsPerEm
+        ascent, descent = hhea.ascent * scale, -hhea.descent * scale
+        mid = (bottom + top) * scale / 2
+        # iTerm2 rounds the total height up and positions from the bottom.
+        native = math.ceil(ascent + descent) / 2 - math.ceil(descent - 0.5)
+        assert abs(mid - native) <= 0.125, (path, size, mid, native)
+        # xterm.js measures the row in CSS pixels. Check the distance
+        # from the bottom to the baseline at both device pixel ratios.
+        row = math.floor(ascent + 0.5) + math.floor(descent + 0.5)
+        for dpr in (1, 2):
+            center = row / 2 - math.floor(descent * dpr + 0.5) / dpr
+            assert abs(mid - center) <= 0.125, (path, size, dpr, mid, center)
 
     def edges(cp: int):
         pts = [pts[-1] for _, pts in outline(cp) if pts and pts[-1] is not None]

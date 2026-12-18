@@ -9,7 +9,7 @@ Inter Mono 是一款基于 [Inter](https://github.com/rsms/inter) 的等宽字�
 - **桌面**　安装 [TTF](ttf/) 目录下的四个文件，在编辑器或终端中选择 `Inter Mono`。需要 CFF 轮廓时可选用 [OTF](otf/)。两种格式的字体名称相同，安装其中一套即可。
 - **网页**　将 [inter-mono.css](inter-mono.css) 和 [woff2/](woff2/) 放在同一目录下。引入样式表后，设置 `font-family: 'Inter Mono', monospace;`。
 
-终端建议使用默认行距。额外的行间留白可能使框线断开。网页中的终端区域可设置 `line-height: 1.265625;`。
+终端建议使用默认行距。额外的行间留白可能使框线断开。网页中的终端区域可设置 `line-height: 1.296875;`。
 
 ## 字体特点
 

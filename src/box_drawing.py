@@ -3,7 +3,7 @@ and Block Elements (U+2580..U+259F) glyphs for Inter Mono.
 
 Every glyph spans edge-to-edge across the monospace cell:
 - Horizontal: [0, 1232] (center XM = 616)
-- Vertical: [DESCENDER, ASCENDER], centred at half the cap height
+- Vertical: [DESCENDER, ASCENDER], centred on the terminal row
 Always upright even in Italic / Bold Italic styles so TUI borders align without gaps.
 """
 
@@ -19,7 +19,7 @@ X1 = float(CELL_WIDTH)       # 1232.0
 XM = float(HALF_CELL)        # 616.0
 Y0 = float(DESCENDER)
 Y1 = float(ASCENDER)
-YM = float(BOX_MID_Y)        # 745.0
+YM = float(BOX_MID_Y)
 CELL_H = Y1 - Y0
 POWERLINE_CPS = {0xE0A0, 0xE0A1, 0xE0A2, 0xE0B0, 0xE0B1, 0xE0B2, 0xE0B3}
 

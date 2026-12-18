@@ -6,7 +6,7 @@
   <title>Inter Mono</title>
   <link rel="stylesheet" href="inter-mono.css">
   <style>
-    :root { color-scheme: dark; --paper: #101419; --ink: #eff3f7; --sub: #9caaba; --accent: #68e3c3; --line: #303b46; --cell-height: 1.265625; }
+    :root { color-scheme: dark; --paper: #101419; --ink: #eff3f7; --sub: #9caaba; --accent: #68e3c3; --line: #303b46; --cell-height: 1.296875; }
     :root.light { color-scheme: light; --paper: #fcfbf8; --ink: #12181e; --sub: #525f67; --accent: #006c59; --line: #cdd5d9; }
     body { max-width: 980px; margin: auto; padding: 3vw 5vw; font: 16px/1.5 'Inter Mono', monospace; background: var(--paper); color: var(--ink); }
     header, .row, .controls, label { display: flex; align-items: center; gap: 12px; }
@@ -19,7 +19,7 @@
     .row small { width: 15ch; }
     .status { display: flex; white-space: pre; font-size: clamp(12px, 2.8vw, 26px); line-height: var(--cell-height); background: #1a2733; color: #f0f6fa; margin: 12px 0 28px; overflow-x: auto; }
     .alignment { line-height: var(--cell-height); background: linear-gradient(var(--line), var(--line)) center / 100% 1px no-repeat; }
-    .cursor { background: var(--accent); width: 1ch; height: 1.265625em; display: inline-block; vertical-align: top; }
+    .cursor { background: var(--accent); width: 1ch; height: calc(var(--cell-height) * 1em); display: inline-block; vertical-align: top; }
     .link-test { color: var(--accent); text-decoration: underline; text-decoration-thickness: from-font; text-underline-offset: auto; }
     .mint { color: #1a2733; background: #76dec1; }
     .slate { background: #40586b; }
@@ -44,7 +44,7 @@
     <div class="row"><small>Bold Italic</small><b><i>08:45 · Jetty 01 → Batam</i></b></div>
   </section>
   <div class="row"><small>Underline</small><span class="link-test">src/ferry_times.py</span></div>
-  <div class="row"><small>Alignment</small><span class="alignment">[|] (+) (-) {=} (−) []<span class="cursor" aria-hidden="true"></span></span></div>
+  <div class="row"><small>Alignment</small><span class="alignment">[|] (+) (-) {=} (−) []|<span class="cursor" aria-hidden="true"></span></span></div>
   <small>Powerline · U+E0A0–E0A2 · U+E0B0–E0B3</small>
   <div class="status" aria-label="Powerline 状态栏"><span class="mint"> &#xE0A0; main </span><span style="color:#76dec1">&#xE0B0;</span><span class="file"> ferry_times.py &#xE0B1; utf-8 </span><span style="color:#40586b">&#xE0B2;</span><span class="slate"> &#xE0A2; RO &#xE0B3; &#xE0A1; 42 </span><span class="slate" style="color:#76dec1">&#xE0B2;</span><span class="mint"> 80% </span></div>
   <div class="controls">
@@ -74,7 +74,7 @@ abcdefghijklmnopqrstuvwxyz
 () [] {} &lt;&gt;   != == &lt;= &gt;=   ++ -- += -=   -&gt; =&gt; ::
 25%  12‰  3‱   ½  ⅔  ¾   x² + y²   H₂O   25°C
 [████████░░] 80%   ▁▂▃▄▅▆▇█   ← ↑ → ↓ ↔</textarea>
-  <small>1,099 个 Unicode 码位 · 默认行高 1.265625 em · UPM 2048 · Advance 1232 · Regular 400 · Bold 700 · Italic −9.4°</small>
+  <small>1,099 个 Unicode 码位 · 默认行高 1.296875 em · UPM 2048 · Advance 1232 · Regular 400 · Bold 700 · Italic −9.4°</small>
   <script>
     const editor = document.getElementById('editor');
     const sizeValue = document.getElementById('sizeValue');

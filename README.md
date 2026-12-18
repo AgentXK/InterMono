@@ -11,7 +11,7 @@ Inter Mono 是一款基于 [Inter](https://github.com/rsms/inter) 的等宽字�
 - **桌面**　安装 [TTF](dist/ttf/) 目录下的四个文件，在编辑器或终端中选择 `Inter Mono`。需要 CFF 轮廓时可选用 [OTF](dist/otf/)。两种格式的字体名称相同，安装其中一套即可。
 - **网页**　将 [inter-mono.css](dist/inter-mono.css) 和 [woff2/](dist/woff2/) 放在同一目录下。引入样式表后，设置 `font-family: 'Inter Mono', monospace;`。
 
-终端建议使用默认行距。额外的行间留白可能使框线断开。网页中的终端区域可设置 `line-height: 1.265625;`。
+终端建议使用默认行距。额外的行间留白可能使框线断开。网页中的终端区域可设置 `line-height: 1.296875;`。
 
 ## 字体特点
 
@@ -29,7 +29,7 @@ python -m pip install -r requirements.txt
 python src/build.py
 ```
 
-构建结果保存在 [dist/](dist/)。脚本按[字符表](src/repertoire.py)核对四种样式和三种格式的码位，检查等宽步进、行高和框线连接。每个字格宽 1232 单位、高 2592 单位，每 em 为 2048 单位。组合附标不占用额外字格。
+构建结果保存在 [dist/](dist/)。脚本按[字符表](src/repertoire.py)核对四种样式和三种格式的码位，检查等宽步进、行高和框线连接。每个字格宽 1232 单位、高 2656 单位，每 em 为 2048 单位。组合附标不占用额外字格。
 
 如果环境中有 `hb-shape`，构建脚本会用 HarfBuzz 检查 4,788 种字母或数字与附标的组合。在装有 Swift 工具链的 macOS 上，脚本还会用 Core Text 检查桌面字体的字宽和轮廓边界。
 

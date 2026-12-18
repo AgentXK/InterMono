@@ -25,7 +25,7 @@ from engine import (
     skia_bounds_unsheared,
 )
 from metrics import (CAP_HEIGHT, CELL_WIDTH, DELIMITER_HALF_HEIGHT, HALF_CELL,
-                     OPERATOR_CENTER_Y, PAREN_OVERSHOOT, X_HEIGHT)
+                     OPERATOR_CENTER_Y, X_HEIGHT)
 
 
 def _rect_unsheared(x0: float, y0: float, x1: float, y1: float, shear: float) -> pathops.Path:
@@ -964,7 +964,7 @@ def build_solid_percent(engine: MonospaceEngine, lower_count: int = 1) -> BaseTr
 def _parentheses(engine: MonospaceEngine) -> dict[str, BaseTransformRecord]:
     """Ease the turn through the middle while keeping Inter's flat cuts."""
     width, stem, tip = (622, 324, 320) if engine.style.is_bold else (502, 198, 208)
-    half = DELIMITER_HALF_HEIGHT + PAREN_OVERSHOOT
+    half = DELIMITER_HALF_HEIGHT
     # Each edge is a single symmetric cubic split at its horizontal
     # extremum. With x proportional to t² and y odd in t, the two halves
     # share the same curvature progression through the operator axis.
@@ -1009,7 +1009,7 @@ def build_enlarged_punctuation_and_operators(
     out["perthousand"] = build_solid_percent(engine, 2)
     out["uni2031"] = build_solid_percent(engine, 3)
 
-    # The capital and operator axes now coincide.
+    # Use Inter's case asterisk for its shape, then centre it with the operators below.
     ast_src = "asterisk.case" if "asterisk.case" in hmtx else "asterisk"
     out["asterisk.case"] = engine.transform_general_glyph(
         ast_src,
@@ -1257,7 +1257,7 @@ def build_enlarged_punctuation_and_operators(
             ).draw(dot_pen)
         out[name] = BaseTransformRecord(lambda x: x, pathops.simplify(pieces, fix_winding=True))
 
-    for name in ("equal", "less", "greater", "multiply", "divide", "slash", "backslash",
+    for name in ("asterisk", "equal", "less", "greater", "multiply", "divide", "slash", "backslash",
                  "plusminus", "notequal", "approxequal", "lessequal", "greaterequal"):
         base = out.get(name) or engine.transform_general_glyph(name, hmtx[name][0])
         _, bottom, _, top = base.path.bounds
