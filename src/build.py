@@ -90,8 +90,8 @@ from metrics import (
     StyleSpec,
 )
 
-VERSION = "1.216"
-RELEASE_VERSION = "1.2.16"
+VERSION = "1.217"
+RELEASE_VERSION = "1.2.17"
 VERSION_STR = f"Version {VERSION}; Inter Mono v{RELEASE_VERSION} (based on Inter v4.1)"
 OFL_COPYRIGHT = (
     "Copyright (c) 2016-2024 The Inter Project Authors (https://github.com/rsms/inter). "
@@ -850,7 +850,10 @@ def _validate_small_forms(font: TTFont, style: StyleSpec, path: Path) -> None:
         zero, counter, dot = parts("zero." + role)
         l, b, r, t = dot.bounds
         assert 144 <= t-b <= 182 and abs(b+t-sum(zero.bounds[1::2])) <= 3, (path, role)
-        assert counter.bounds[0] < l < r < counter.bounds[2]
+        # Measure the side gaps and figure proportions without the italic slant.
+        inner = counter.transform(1, 0, -style.shear, 1).bounds
+        point = dot.transform(1, 0, -style.shear, 1).bounds
+        assert min(point[0]-inner[0], inner[2]-point[2]) >= 68, (path, role)
         one, = parts("one." + role)
         baseline = one.bounds[1]
         foot = [x for x,y in one.points if y == baseline]
@@ -858,6 +861,8 @@ def _validate_small_forms(font: TTFont, style: StyleSpec, path: Path) -> None:
         for digit in DIGITS:
             name = digit + "." + role
             assert font["hmtx"][name][0] == CELL_WIDTH and name in glyphs
+            l, b, r, t = parts(name)[0].transform(1, 0, -style.shear, 1).bounds
+            assert 0.64 <= (r-l)/(t-b) <= 0.80, (path, name, r-l, t-b)
     for role, chars in (("sups", "⁰¹²³⁴⁵⁶⁷⁸⁹"), ("subs", "₀₁₂₃₄₅₆₇₈₉")):
         for digit, ch in zip(DIGITS, chars):
             assert cmap[ord(ch)] == digit + "." + role, (path, ch)

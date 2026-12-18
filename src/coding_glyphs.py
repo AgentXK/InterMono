@@ -180,13 +180,16 @@ def build_small_forms(engine: MonospaceEngine, records: dict[str, BaseTransformR
     dot = draw_glyph_recording(engine.gs_base, "period")
     x0, y0, x1, y1 = rec_bounds_unsheared(dot, k)
     dot_width, dot_height = x1 - x0, y1 - y0
+    # Keep figures a little wider than a proportional reduction for small
+    # counters, but narrower than the script letters. Scale before slanting.
+    digit_sx = 0.64 if bold else 0.625
+    letter_sx = 0.72 if bold else 0.70
     for role, base in baselines.items():
-        sx = 0.72 if bold else 0.70
         for name, src in figures.items():
             target = name + "." + role
-            path = src.transform(sx, 0, k*(sy-sx), sy, cx*(1-sx) + k*base, base)
+            path = src.transform(digit_sx, 0, k*(sy-digit_sx), sy, cx*(1-digit_sx) + k*base, base)
             if name == "zero":
-                size = 160 if bold else 180
+                size = 144 if bold else 160
                 point = _scale_contour_unsheared(
                     dot, k, size/dot_width, size/dot_height, cx, base+CAP_HEIGHT*sy/2)
                 path = pathops.op(path, point, pathops.PathOp.UNION)
@@ -216,7 +219,8 @@ def build_small_forms(engine: MonospaceEngine, records: dict[str, BaseTransformR
                 tx = cx - scale * (HALF_CELL - k*X_HEIGHT) + k*offset
                 path = outline.transform(scale, 0, k*(yscale-scale), yscale, tx, offset)
             else:
-                path = outline.transform(sx, 0, k*(yscale-sx), yscale, cx*(1-sx)+k*offset, offset)
+                path = outline.transform(letter_sx, 0, k*(yscale-letter_sx), yscale,
+                                         cx*(1-letter_sx)+k*offset, offset)
             stroke = path.transform()
             stroke.stroke(width, pathops.LineCap.BUTT_CAP, pathops.LineJoin.MITER_JOIN, 2)
             shape = pathops.op(path, stroke, pathops.PathOp.UNION)
