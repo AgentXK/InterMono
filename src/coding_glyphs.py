@@ -26,6 +26,7 @@ from engine import (
 )
 from metrics import (CAP_HEIGHT, CELL_WIDTH, DELIMITER_HALF_HEIGHT, HALF_CELL,
                      OPERATOR_CENTER_Y, X_HEIGHT)
+from repertoire import SCRIPT_LETTERS
 
 
 def _rect_unsheared(x0: float, y0: float, x1: float, y1: float, shear: float) -> pathops.Path:
@@ -157,6 +158,26 @@ FRACTIONS = dict(zip("¼½¾⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞",
 UNIT_FRACTIONS = [ch for ch, pair in FRACTIONS.items() if pair[0] == "1"]
 
 
+def _fit_script_letter(rec: BaseTransformRecord, letter: str, cx: float,
+                       shear: float) -> BaseTransformRecord:
+    """Narrow the finished small forms around the same slant axis as the digits."""
+    # The widest diagonals and the two arches of m need more correction.
+    # Keep a little extra room in the already narrow a, s and z.
+    sx = 0.84 if letter in "mvwxy" else 0.91 if letter in "asz" else 0.89
+    dx = cx * (1 - sx)
+    shape = rec.path.transform(sx, 0, shear*(1-sx), 1, dx, 0)
+    if letter in ("i", "j"):
+        # The dot was scaled along with the bars. Round it about its own
+        # centre so the optical offset from the stem survives in italics.
+        stem, dot = sorted(shape.contours, key=lambda c: c.bounds[1])
+        l, b, r, t = dot.transform(1, 0, -shear, 1).bounds
+        scale = (t-b) / (r-l)
+        shape = pathops.Path()
+        shape.addPath(stem)
+        shape.addPath(dot.transform(scale, 0, shear*(1-scale), 1, (l+r)/2*(1-scale), 0))
+    return BaseTransformRecord(lambda x: rec.map_x(x) * sx + dx, shape)
+
+
 def build_small_forms(engine: MonospaceEngine, records: dict[str, BaseTransformRecord],
                       cmap: dict[int, str]) -> None:
     """Build the directly encoded Unicode superscripts and subscripts."""
@@ -180,8 +201,7 @@ def build_small_forms(engine: MonospaceEngine, records: dict[str, BaseTransformR
     dot = draw_glyph_recording(engine.gs_base, "period")
     x0, y0, x1, y1 = rec_bounds_unsheared(dot, k)
     dot_width, dot_height = x1 - x0, y1 - y0
-    # Keep figures a little wider than a proportional reduction for small
-    # counters, but narrower than the script letters. Scale before slanting.
+    # Leave room for the counters in small figures. Scale before slanting.
     digit_sx = 0.64 if bold else 0.625
     letter_sx = 0.72 if bold else 0.70
     for role, base in baselines.items():
@@ -197,11 +217,18 @@ def build_small_forms(engine: MonospaceEngine, records: dict[str, BaseTransformR
             records[target] = BaseTransformRecord(records[target].fn, path)
 
         axis = base + CAP_HEIGHT * sy/2
+        # Trim only the ends of the horizontal bars. The plus is nearly
+        # square and its stem keeps its weight, even in the upright italic set.
+        half = 302 if bold else 280
+        strip = _rect_unsheared(HALF_CELL-half, base, HALF_CELL+half, base+CAP_HEIGHT*sy, 0)
         for symbol in ("plus", "minus", "equal", "parenleft", "parenright"):
             name = symbol + "." + role
             rec = records[name]
             _, lo, _, hi = rec.path.bounds
-            records[name] = BaseTransformRecord(rec.fn, rec.path.transform(translateY=axis-(lo+hi)/2))
+            path = rec.path.transform(translateY=axis-(lo+hi)/2)
+            if symbol in ("plus", "minus", "equal"):
+                path = pathops.op(path, strip, pathops.PathOp.INTERSECTION)
+            records[name] = BaseTransformRecord(rec.fn, path)
 
         # Restore the small coding letters with their identifying bars,
         # hooks and feet. Add a little ink to the hand-drawn outlines.
@@ -230,6 +257,11 @@ def build_small_forms(engine: MonospaceEngine, records: dict[str, BaseTransformR
     e = records["e.subs"].path
     l, b, r, t = e.bounds
     records["uni2094"] = BaseTransformRecord(records["uni2094"].fn, e.transform(-1, 0, 0, -1, l+r, b+t))
+
+    # Apply the same fit to Inter's small forms and the custom coding letters.
+    for ch in SCRIPT_LETTERS:
+        name = cmap[ord(ch)]
+        records[name] = _fit_script_letter(records[name], name.split(".")[0], cx, k)
 
     # Keep numerator and denominator at opposite corners. Shortening the
     # figures leaves room for full bowls and a common slash in every fraction.
@@ -681,13 +713,13 @@ def build_won(engine: MonospaceEngine) -> BaseTransformRecord:
     bold, k = engine.style.is_bold, engine.shear
     # Thin the diagonals near the intersections. Leave three distinct white
     # spaces between the bars and a clear tip below each internal notch.
-    stem, mid, notch = (162, 72, 260) if bold else (134, 61, 216)
+    stem, mid, notch = (162, 72, 184) if bold else (134, 61, 164)
     outer, inner = (320, 150) if bold else (312, 166)
     half = 486 if k else 540
     side = [(-half, CAP_HEIGHT), (-half+stem, CAP_HEIGHT),
             (-237, notch), (-mid, CAP_HEIGHT)]
     points = side + [(-x, y) for x, y in reversed(side)]
-    points += [(outer, 0), (inner, 0), (0, 1140), (-inner, 0), (-outer, 0)]
+    points += [(outer, 0), (inner, 0), (0, 1280), (-inner, 0), (-outer, 0)]
     center = HALF_CELL - k * OPERATOR_CENTER_Y
     path = pathops.Path()
     pen = path.getPen()
@@ -939,11 +971,13 @@ def build_solid_percent(engine: MonospaceEngine, lower_count: int = 1) -> BaseTr
         top = 304 if bold else 286
         inset, row = 266, (CELL_WIDTH - top,)
     elif lower_count == 2:
-        run, stroke, diameter = (656, 204, 330) if bold else (696, 152, 310)
-        x0, inset, top, row = 54, 218, 282, (590, 1014)
+        run, stroke, diameter = (656, 198, 330) if bold else (696, 152, 310)
+        inset, top = 218, 282
+        x0, row = (46, (604, 1028)) if bold else (54, (590, 1014))
     elif lower_count == 3:
-        run, stroke, diameter = (562, 182, 218) if bold else (612, 142, 208)
-        x0, inset, top, row = 44, 184, 294, (454, 772, 1090)
+        run, stroke, diameter = (562, 172, 218) if bold else (612, 142, 208)
+        inset, top = 184, 294
+        x0, row = (36, (470, 780, 1090)) if bold else (44, (454, 772, 1090))
     else:
         raise ValueError(lower_count)
     shape = pathops.Path()
@@ -1074,6 +1108,7 @@ def build_enlarged_punctuation_and_operators(
         fix_winding=True,
     )
     out["period"] = BaseTransformRecord(fn=lambda x: x, path=period_path)
+    out["onedotleader"] = out["period"]
 
     pcent_path = pathops.simplify(
         _scale_contour_unsheared(

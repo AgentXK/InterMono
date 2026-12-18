@@ -14,7 +14,8 @@ from engine import (BaseTransformRecord, MonospaceEngine, draw_glyph_recording,
 from metrics import (ASCENDER, BOX_MID_Y, CAP_HEIGHT, CELL_WIDTH, DESCENDER, HALF_CELL, ITALIC_PIVOT_Y,
                      OPERATOR_CENTER_Y, X_HEIGHT)
 
-AXIS_SYMBOLS = "‐‑‒–—•‣▪◦∅∞∶⌘⎋⌧⌫⌦⌥⎇⏏⏎※¤∑∏∫" + ARROWS
+CIRCLED_OPERATORS = "⊕⊖⊗⊘⨸"
+AXIS_SYMBOLS = "‐‑‒–—•‣▪◦∅∞∶⌘⎋⌧⌫⌦⌥⎇⏏⏎※¤∑∏∫" + CIRCLED_OPERATORS + ARROWS
 
 # Symbols that should retain the source aspect ratio. Sizes are measured along
 # the longer dimension, so rotating a triangle doesn't change its optical size.
@@ -101,10 +102,11 @@ def _backspace(engine: MonospaceEngine) -> pathops.Path:
 
 
 def make_symbols(engine: MonospaceEngine, cmap: dict[int, str]) -> dict[str, BaseTransformRecord]:
-    """Scale the ring and its contents together, avoiding accidental joins."""
+    """Fit symbols to the grid while preserving their proportions."""
     if engine.style.is_italic:
         return {}  # inherit the upright partner
     sizes = _SYMBOL_SIZES.copy()
+    rings = {cmap[ord(ch)] for ch in CIRCLED_OPERATORS + "◯"}
     for u, name in cmap.items():
         if 0x2460 <= u <= 0x24FF:
             sizes[name] = 1152
@@ -130,6 +132,8 @@ def make_symbols(engine: MonospaceEngine, cmap: dict[int, str]) -> dict[str, Bas
             weight = 535 if engine.style.is_bold else 392
         if name == "infinity":
             weight = 730 if engine.style.is_bold else 528
+        if name in rings:
+            weight = 880 if engine.style.is_bold else 690
         path = record_to_skia_path(draw_glyph_recording(engine.get_var_gset(weight), name))
         x0, y0, x1, y1 = path.bounds
         scale = target / max(x1 - x0, y1 - y0)
@@ -142,6 +146,22 @@ def make_symbols(engine: MonospaceEngine, cmap: dict[int, str]) -> dict[str, Bas
         tx = cx - (x1 + x0) * scale / 2
         ty = cy - (y1 + y0) * scale / 2
         shape = path.transform(scale, 0, 0, scale, tx, ty)
+        if name in rings:
+            # Inter's large circle loses much of its stroke when reduced to
+            # one cell. Thicken the ring inwards, keeping the symbol clear.
+            outer, inner, *sign = sorted(shape.contours, key=lambda p: p.area, reverse=True)
+            stroke = 132 if engine.style.is_bold else 104
+            ratio = (target - 2*stroke) / (inner.bounds[2] - inner.bounds[0])
+            shape = pathops.Path()
+            shape.addPath(outer)
+            shape.addPath(inner.transform(ratio, 0, 0, ratio, cx*(1-ratio), cy*(1-ratio)))
+            for part in sign:
+                if name == "uni2A38":  # Keep both dots clear of the division bar.
+                    _, b, _, t = part.bounds
+                    offset = 48 if engine.style.is_bold else 32
+                    if b > cy or t < cy:
+                        part = part.transform(translateY=offset if b > cy else -offset)
+                shape.addPath(part)
         out[name] = BaseTransformRecord(lambda x, a=scale, b=tx: a*x + b,
                                         pathops.simplify(shape, fix_winding=True))
     return out
@@ -202,6 +222,55 @@ def match_accented_bases(records: dict[str, BaseTransformRecord]) -> None:
             records[name] = BaseTransformRecord(records[base].fn, shape)
 
 
+def fit_side_accents(engine: MonospaceEngine, records: dict[str, BaseTransformRecord],
+                     cmap: dict[int, str]) -> None:
+    """Fit a full-weight base and a separate side accent within one cell."""
+    k = engine.shear
+    # Use the same tonos on straight and round capitals. The left corner
+    # of O and Omega is already open, so their bounding boxes can meet.
+    tonos = min(records["Etatonos"].path.contours, key=lambda p: p.area)
+    for ch in "ďΈΉΌΎΏ":
+        name = cmap[ord(ch)]
+        base = cmap[ord(unicodedata.normalize("NFD", ch)[0])]
+        mark = min(records[name].path.contours, key=lambda p: p.area) if ch == "ď" else tonos
+        mark = mark.transform(1, 0, -k, 1)
+        gap = 0 if ch in "ΌΏ" else 80
+        if ch == "ď" and k:
+            # Leave room for the counter even in the slanted bold face.
+            mark = mark.transform(0.88, 0, 0, 1)
+            gap = 74
+        ml, _, mr, _ = mark.bounds
+        # The right-hand caron is above the bowl, so italic slant costs
+        # additional space on that side. The tonos sits on the left.
+        width = CELL_WIDTH - 80 - (mr-ml) - gap
+        if ch == "ď":
+            width -= k * X_HEIGHT * 2/3
+        body = engine.transform_general_glyph(
+            base, engine.static_tt["hmtx"][base][0], forced_target_width=width,
+            density_exponent=0.40 if ch == "ď" and engine.style.is_bold else 0.18,
+        )
+        left, _, right, _ = body.path.transform(1, 0, -k, 1).bounds
+        shift = right + gap - ml if ch == "ď" else left - gap - mr
+        shape = body.path.transform()
+        shape.addPath(mark.transform(1, 0, k, 1, shift, 0))
+        l, _, r, _ = shape.bounds
+        dx = HALF_CELL - (l+r)/2
+        records[name] = BaseTransformRecord(lambda x, f=body.fn, d=dx: f(x)+d,
+                                             shape.transform(translateX=dx))
+
+    # Share the U's left-offset tilde across horned vowels. The centred
+    # tilde nearly touches the horn on Ỡ, especially in Bold Italic.
+    for chars, bases in (("ỠỮ", "ƠƯ"), ("ỡữ", "ơư")):
+        mark = max(records[cmap[ord(chars[1])]].path.contours, key=lambda p: p.bounds[1])
+        if engine.style.is_bold:
+            mark = mark.transform(translateX=-20, translateY=32)
+        for ch, letter in zip(chars, bases, strict=True):
+            base = records[cmap[ord(letter)]]
+            shape = base.path.transform()
+            shape.addPath(mark)
+            records[cmap[ord(ch)]] = BaseTransformRecord(base.fn, shape)
+
+
 def center_symbols(records: dict[str, BaseTransformRecord], cmap: dict[int, str]) -> None:
     """Share the mathematical axis without changing text-baseline punctuation."""
     for ch in AXIS_SYMBOLS:
@@ -238,7 +307,7 @@ def build_compact_signs(engine: MonospaceEngine, records: dict[str, BaseTransfor
     # Use a distinct small o and a short rule. Pivot the italic N and the
     # raised o independently so the slant doesn't squeeze the o back down.
     cap = component("N", 754 if bold else 536, 34 if k else 54, 72,
-                    570 if k else 644, 1346, k)
+                    570 if k else 644, 1346, k * 0.86)
     ring = component("o", 780 if bold else 620, 818 if k else 776, 955,
                      360 if k else 404, 462, k * 0.50)
     x0, x1 = (786, 1164) if k else (780, 1176)

@@ -67,10 +67,11 @@ from engine import (
     record_to_skia_path,
     skia_bounds_unsheared,
 )
-from optics import (AXIS_SYMBOLS, ENCLOSING_MARKS, center_symbols, fit_extreme_marks, fit_high_accents,
-                    fit_italic, build_compact_signs, make_combining_marks, make_symbols,
-                    match_accented_bases, remove_collapsed_contours, repair_mark_anchors)
-from repertoire import REPERTOIRE, RESTORED, restrict_repertoire, validate_repertoire
+from optics import (AXIS_SYMBOLS, CIRCLED_OPERATORS, ENCLOSING_MARKS, build_compact_signs,
+                    center_symbols, fit_extreme_marks, fit_high_accents, fit_italic, fit_side_accents,
+                    make_combining_marks, make_symbols, match_accented_bases,
+                    remove_collapsed_contours, repair_mark_anchors)
+from repertoire import REPERTOIRE, RESTORED, SCRIPT_LETTERS, restrict_repertoire, validate_repertoire
 from metrics import (
     ASCENDER,
     CAP_HEIGHT,
@@ -90,8 +91,8 @@ from metrics import (
     StyleSpec,
 )
 
-VERSION = "1.217"
-RELEASE_VERSION = "1.2.17"
+VERSION = "1.218"
+RELEASE_VERSION = "1.2.18"
 VERSION_STR = f"Version {VERSION}; Inter Mono v{RELEASE_VERSION} (based on Inter v4.1)"
 OFL_COPYRIGHT = (
     "Copyright (c) 2016-2024 The Inter Project Authors (https://github.com/rsms/inter). "
@@ -459,9 +460,10 @@ def compile_style(
         if name in orig_hmtx:
             records[name] = build_crossbar_letter(engine, name)
 
-    # Suspended-center-V uppercase `M` (also inherited by `Ḿ` etc. via Tier-A composite!)
+    # Inter builds Greek Mu and Cyrillic Em from the same Latin capital.
     M_rec = build_coding_capital_M(engine)
-    records["M"] = M_rec
+    for ch in "MΜМ":
+        records[cmap[ord(ch)]] = M_rec
 
     # DejaVu-inspired 3-wall Inter-style `@` (`at`)
     at_rec = build_dejavu_inter_at(engine, y_offset=0.0)
@@ -480,13 +482,16 @@ def compile_style(
     )
     # Preserve cap and x-height. Give tightly packed letters a little more
     # room horizontally and reduce excess weight inside the counters.
-    for ch in "ÆæŒœЉЊШЩЖЮЫљњшщжюыϖωΦФ":
+    for ch in "ÆæŒœЉЊШЩЖЮЫљњмшщжюыϖωΦФ":
         name = cmap[ord(ch)]
         width = 1124 if style.is_bold else 1116
         if ch in "Жж" and not style.is_italic:
             width = 1144
         records[name] = engine.transform_general_glyph(
             name, orig_hmtx[name][0], forced_target_width=width,
+            # Allow more space between adjacent stems at the x-height.
+            extra_weight_boost=({"м": -125, "ш": -60, "щ": -80}.get(ch, 0)
+                                if style.is_bold else 0),
             density_exponent=0.40 if style.is_bold else 0.31,
         )
     # Open up tight counters and long diagonals without globally widening
@@ -505,9 +510,12 @@ def compile_style(
     records[cmap[0x20A9]] = build_won(engine)
     for ch in "₱₽₪€₹₮₺":
         name = cmap[ord(ch)]
+        # The shekel sign packs four parallel strokes into one cell.
+        width, grade = (1098, -32) if style.is_bold else (1078, 0)
+        if ch == "₪":
+            width, grade = (1152, -205) if style.is_bold else (1124, -40)
         records[name] = engine.transform_general_glyph(
-            name, orig_hmtx[name][0], forced_target_width=1098 if style.is_bold else 1078,
-            extra_weight_boost=(-135 if ch == "₪" else -32) if style.is_bold else 0,
+            name, orig_hmtx[name][0], forced_target_width=width, extra_weight_boost=grade,
         )
     records.update(make_symbols(engine, cmap))
 
@@ -601,6 +609,7 @@ def compile_style(
 
     match_dotted_forms(records)
     match_accented_bases(records)
+    fit_side_accents(engine, records, cmap)
     build_small_forms(engine, records, cmap)
     build_compact_signs(engine, records, cmap)
     center_symbols(records, cmap)
@@ -795,6 +804,13 @@ def _validate_coding_glyphs(font: TTFont, style: StyleSpec, path: Path) -> None:
 
     for ch, base in zip("ĥĴťΪЇ", "hJtΙІ", strict=True):
         assert sorted(body(ch).points) == sorted(body(base).points), (path, ch, base)
+    # A side accent needs room, but the base must still resemble the plain letter.
+    for ch in "ďΈΉΌΎΏ":
+        plain = unicodedata.normalize("NFD", ch)[0]
+        l, _, r, _ = body(ch).transform(1, 0, -style.shear, 1).bounds
+        x0, _, x1, _ = body(plain).transform(1, 0, -style.shear, 1).bounds
+        minimum = 0.78 if ch == "ď" and style.is_italic else 0.80
+        assert minimum <= (r-l)/(x1-x0) <= 1.02, (path, ch, r-l, x1-x0)
     for ch in "ďľť":
         shape = record_to_skia_path(draw_glyph_recording(glyphs, cmap[ord(ch)]))
         parts = sorted(shape.contours, key=lambda p: p.bounds[1])
@@ -863,6 +879,27 @@ def _validate_small_forms(font: TTFont, style: StyleSpec, path: Path) -> None:
             assert font["hmtx"][name][0] == CELL_WIDTH and name in glyphs
             l, b, r, t = parts(name)[0].transform(1, 0, -style.shear, 1).bounds
             assert 0.64 <= (r-l)/(t-b) <= 0.80, (path, name, r-l, t-b)
+
+        # The three signs share their endpoints and sit on the figure axis.
+        plus, = parts("plus." + role)
+        l, b, r, t = plus.bounds
+        assert l+r == CELL_WIDTH and abs((r-l)-(t-b)) <= 2, (path, role)
+        for symbol in ("plus", "minus", "equal"):
+            bars = parts(symbol + "." + role)
+            assert all(p.bounds[::2] == (l, r) for p in bars), (path, symbol, role)
+            edges = min(p.bounds[1] for p in bars) + max(p.bounds[3] for p in bars)
+            assert abs(edges - sum(one.bounds[1::2])) <= 2, (path, symbol, role)
+
+    for ch in SCRIPT_LETTERS:
+        name = cmap[ord(ch)]
+        shape = record_to_skia_path(draw_glyph_recording(glyphs, name))
+        shape = shape.transform(1, 0, -style.shear, 1)
+        l, b, r, t = shape.bounds
+        assert r-l <= (870 if ch in "ᵐₘʷ" else 710), (path, ch, r-l)
+        if ch in "ⁱʲᵢⱼ":
+            stem, dot = sorted(shape.contours, key=lambda c: c.bounds[1])
+            l, b, r, t = dot.bounds
+            assert abs((r-l)-(t-b)) <= 2 and b > stem.bounds[3], (path, ch)
     for role, chars in (("sups", "⁰¹²³⁴⁵⁶⁷⁸⁹"), ("subs", "₀₁₂₃₄₅₆₇₈₉")):
         for digit, ch in zip(DIGITS, chars):
             assert cmap[ord(ch)] == digit + "." + role, (path, ch)
@@ -912,6 +949,8 @@ def _validate_optics(font: TTFont, path: Path) -> None:
         return record_to_skia_path(outlines(c)).bounds
 
     assert (outlines("∆") != outlines("Δ")) == bool(font["head"].macStyle & 2), path
+    assert outlines("M") == outlines("Μ") == outlines("М"), path
+    assert outlines("․") == outlines("."), path
     for cp in cmap:
         ch = chr(cp)
         canonical = unicodedata.normalize("NFC", ch)
@@ -986,6 +1025,18 @@ def _validate_optics(font: TTFont, path: Path) -> None:
     for ch in "○●□■◯⌘⎋∅":
         x0, y0, x1, y1 = bounds(ch)
         assert abs((x1-x0) - (y1-y0)) <= 2, f"{path}: distorted {ch}"
+    for ch in CIRCLED_OPERATORS:
+        shape = record_to_skia_path(outlines(ch))
+        outer, inner, *sign = sorted(shape.contours, key=lambda p: p.area, reverse=True)
+        assert len(sign) == (3 if ch == "⨸" else 1), (path, ch)
+        l, b, r, t = outer.bounds
+        assert (l, r) == bounds("◯")[::2] and abs((t-b)-(r-l)) <= 2, (path, ch)
+        stroke = 132 if font["head"].macStyle & 1 else 104
+        for a, b in zip(outer.bounds, inner.bounds):
+            assert abs(abs(a-b) - stroke) <= 2, (path, ch)
+        if ch == "⨸":
+            bottom, bar, top = sorted((s.bounds for s in sign), key=lambda b: b[1])
+            assert min(bar[1]-bottom[3], top[1]-bar[3]) >= 72, path
     for ch in "∞⎇⏎¤※":
         l, b, r, t = bounds(ch)
         lo, hi = {"∞": (1.7, 2.25), "⎇": (1.10, 1.26), "⏎": (1.18, 1.33)}.get(ch, (0.94, 1.06))
