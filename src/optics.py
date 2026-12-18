@@ -1,0 +1,445 @@
+"""Optical adjustments shared by the desktop and web builds."""
+from __future__ import annotations
+
+import unicodedata
+from fontTools.otlLib.builder import (buildAnchor, buildLookup, buildMarkBasePosSubtable,
+                                     buildPairPosGlyphs, buildValue)
+from fontTools.pens.recordingPen import RecordingPen
+from fontTools.ttLib import TTFont
+import pathops
+
+from arrows import ARROWS, make_arrows
+from engine import (BaseTransformRecord, MonospaceEngine, draw_glyph_recording,
+                    record_to_skia_path, skia_bounds_unsheared)
+from metrics import (ASCENDER, BOX_MID_Y, CAP_HEIGHT, CELL_WIDTH, DESCENDER, HALF_CELL, ITALIC_PIVOT_Y,
+                     OPERATOR_CENTER_Y, X_HEIGHT)
+
+AXIS_SYMBOLS = "‐‑‒–—•‣▪◦∅∞∶⌘⎋⌧⌫⌦⌥⎇⏏⏎※¤∑∏∫" + ARROWS
+
+# Symbols that should retain the source aspect ratio. Sizes are measured along
+# the longer dimension, so rotating a triangle doesn't change its optical size.
+_GEOMETRY = {
+    1056: "filledbox uni25A1 uni25A2 uni2B12 uni2B13",
+    1144: ("triagup triagdn triagrt uni25C0 uni25B3 uni25BD uni25B7 uni25C1 "
+           "diamondblack diamondwhite uni2605 uni2606 uni26A0"),
+    1096: "diamondblack_x uni2600 sun uni2661 heart uni2764 uni2B06 copyright uni2117",
+    1012: "dngb_check dngb_ballotx",
+    1072: "circlewhite circleblack currency uni2303 uni2304 uni2305 spaceopenbox uni203F",
+    1136: "uni203B",
+    1100: "uni21E7",
+    1230: "uni21EA",
+    1400: "uni21DE uni21DF",
+    1220: "uni21BA uni21BB",
+    1610: "summation product",
+    938: "registered",
+    1152: ("uni25EF uni2B1C uni2B24 circleplus uni2296 circlemultiply uni2298 uni2A38 "
+           "uni20DD uni20DE placeofinterestsign uni238B emptyset uni2327 uni2325 "
+           "uni23CF uni2387 uni23CE infinity"),
+}
+_SYMBOL_SIZES = {n: size for size, group in _GEOMETRY.items() for n in group.split()}
+ENCLOSING_MARKS = {"uni20DD", "uni20DE"}
+
+
+def _integral(engine: MonospaceEngine) -> BaseTransformRecord:
+    """Spread the two hooks while preserving both edges of the straight stem."""
+    src = draw_glyph_recording(engine.gs_base, "integral")
+    l, _, r, _ = record_to_skia_path(src).bounds
+    # The two vertical segments on either side of the stem are the only
+    # segments taller than the x-height in the source drawing.
+    edges = []
+    prev = src[0][1][0]
+    for op, pts in src[1:]:
+        if op == "lineTo" and abs(pts[0][1] - prev[1]) > X_HEIGHT:
+            edges.append(pts[0][0])
+        if pts:
+            prev = pts[-1]
+    a, b = sorted(edges)
+    half = 502 if engine.style.is_bold else 480
+    shift = HALF_CELL - (a + b) / 2
+    hook = half - (b-a) / 2
+
+    def project(x):
+        if x < a:
+            return a + shift - (a-x) * hook / (a-l)
+        if x > b:
+            return b + shift + (x-b) * hook / (r-b)
+        return x + shift
+
+    return BaseTransformRecord(project, record_to_skia_path(src, lambda x, y: (project(x), y)))
+
+
+def _backspace(engine: MonospaceEngine) -> pathops.Path:
+    """Widen the rectangular face of the key without encroaching on its neighbour."""
+    bold = engine.style.is_bold
+    weight = 670 if bold else 510
+    src = record_to_skia_path(draw_glyph_recording(engine.get_var_gset(weight), "uni232B"))
+    # Unite the intersecting diagonals before extracting the cross.
+    cross = min(pathops.simplify(src, fix_winding=True).contours, key=lambda p: p.area)
+    l, b, r, t = cross.bounds
+    scale = (460 if bold else 466) / (r-l)
+    cross = cross.transform(scale, 0, 0, scale, HALF_CELL + 84 - scale*(l+r)/2,
+                            BOX_MID_Y - scale*(b+t)/2)
+
+    # Inset the five edges by the same normal distance, including the diagonals.
+    key = pathops.Path()
+    pen = key.getPen()
+    slope = 0.8
+    for inset in (0, 122 if bold else 102):
+        h = 430 - inset
+        tip = 40 + inset * (1 + slope**2)**0.5
+        shoulder = tip + slope*h
+        right = CELL_WIDTH - 40 - inset
+        pen.moveTo((tip, BOX_MID_Y))
+        pen.lineTo((shoulder, BOX_MID_Y+h))
+        pen.lineTo((right, BOX_MID_Y+h))
+        pen.lineTo((right, BOX_MID_Y-h))
+        pen.lineTo((shoulder, BOX_MID_Y-h))
+        pen.closePath()
+    key.addPath(cross)
+    key.fillType = pathops.FillType.EVEN_ODD
+    return pathops.simplify(key, fix_winding=True)
+
+
+def make_symbols(engine: MonospaceEngine, cmap: dict[int, str]) -> dict[str, BaseTransformRecord]:
+    """Scale the ring and its contents together, avoiding accidental joins."""
+    if engine.style.is_italic:
+        return {}  # inherit the upright partner
+    sizes = _SYMBOL_SIZES.copy()
+    for u, name in cmap.items():
+        if 0x2460 <= u <= 0x24FF:
+            sizes[name] = 1152
+    for name in engine.static_tt.getGlyphOrder():
+        if name.endswith((".squared", ".circled")):
+            sizes[name] = 1152
+    out = make_arrows(engine.style.is_bold, cmap)
+    out["integral"] = _integral(engine)
+    backspace = _backspace(engine)
+    out["uni232B"] = BaseTransformRecord(lambda x: x, backspace)
+    out["uni2326"] = BaseTransformRecord(lambda x: x, backspace.transform(-1, 0, 0, 1, CELL_WIDTH, 0))
+    for name, target in sizes.items():
+        if name not in engine.gs_base:
+            continue
+        # The small inner shapes need a little more weight, but enough white
+        # around them even in Bold. Use a single source instance per drawing.
+        if target in (1152, 1220):
+            weight = 670 if engine.style.is_bold else 510
+        else:
+            weight = 720 if engine.style.is_bold else 470
+        if name == "uni203B":
+            # In the heaviest master the outer dots meet the cross.
+            weight = 535 if engine.style.is_bold else 392
+        if name == "infinity":
+            weight = 730 if engine.style.is_bold else 528
+        path = record_to_skia_path(draw_glyph_recording(engine.get_var_gset(weight), name))
+        x0, y0, x1, y1 = path.bounds
+        scale = target / max(x1 - x0, y1 - y0)
+        if name == "uni21EA":
+            scale = min(scale, 1144 / (x1 - x0))
+        cx = -HALF_CELL if name in ENCLOSING_MARKS else HALF_CELL
+        cy = 1510 - target / 2 if name == "registered" else BOX_MID_Y
+        if name in ("uni2303", "uni2304", "uni2305", "spaceopenbox", "uni203F"):
+            cy = (y0 + y1) / 2
+        tx = cx - (x1 + x0) * scale / 2
+        ty = cy - (y1 + y0) * scale / 2
+        shape = path.transform(scale, 0, 0, scale, tx, ty)
+        out[name] = BaseTransformRecord(lambda x, a=scale, b=tx: a*x + b,
+                                        pathops.simplify(shape, fix_winding=True))
+    return out
+
+
+def fit_italic(rec: BaseTransformRecord, shear: float) -> BaseTransformRecord:
+    """Keep ink within the cell when an italic run touches an upright one."""
+    left, bottom, right, top = skia_bounds_unsheared(rec.path)
+    pad = 12
+    if left >= 0 and right <= CELL_WIDTH:
+        return rec
+    # Prefer translating the whole glyph. Compress only the excess width
+    # in unslanted space, keeping the angle of the stems and anchor mapping.
+    extra = max(0, right - left - (CELL_WIDTH - 2 * pad))
+    sx = 1 - extra / (right - left - shear * (top - bottom))
+    path = rec.path.transform(sx, 0, shear * (1 - sx), 1)
+    left, _, right, _ = skia_bounds_unsheared(path)
+    dx = max(pad - left, min(0, CELL_WIDTH - pad - right))
+    return BaseTransformRecord(lambda x: rec.map_x(x) * sx + dx, path.transform(translateX=dx))
+
+
+def fit_high_accents(rec: BaseTransformRecord) -> BaseTransformRecord:
+    """Bring detached, overhanging marks in without shifting the base letter."""
+    if rec.path.bounds[2] <= CELL_WIDTH or rec.path.bounds[1] > X_HEIGHT:
+        return rec
+    # Move all contours of an accent together, including the inside of a ring.
+    parts = list(rec.path.contours)
+    high = [p for p in parts if p.bounds[1] > X_HEIGHT + 40]
+    if not high:
+        return rec
+    # A caron alongside an ascender (ď, ľ, ť) needs to move with the stem.
+    # Sliding it in separately can put it directly on top of the letter.
+    body_top = max(p.bounds[3] for p in parts if p.bounds[1] <= X_HEIGHT + 40)
+    if min(p.bounds[1] for p in high) <= body_top:
+        return rec
+    shift = CELL_WIDTH - 20 - max(p.bounds[2] for p in high)
+    if shift >= 0 or min(p.bounds[0] for p in high) + shift < 12:
+        return rec
+    path = pathops.Path()
+    for part in parts:
+        if part.bounds[1] > X_HEIGHT + 40:
+            part = part.transform(translateX=shift)
+        path.addPath(part)
+    return BaseTransformRecord(rec.fn, path)
+
+
+def match_accented_bases(records: dict[str, BaseTransformRecord]) -> None:
+    """Keep the correct base when a source composite references Latin I."""
+    # Greek iota and Ukrainian I have a plain stem in the default style.
+    # The source uses Latin I as a component, which now has crossbars.
+    for name, base in (("Iotadieresis", "IotaGreek"), ("uni0407", "uni0406")):
+        if name in records:
+            shape = records[base].path.transform()
+            marks = [c for c in records[name].path.contours if c.bounds[1] > CAP_HEIGHT]
+            assert len(marks) == 2, name
+            for mark in marks:
+                shape.addPath(mark)
+            records[name] = BaseTransformRecord(records[base].fn, shape)
+
+
+def center_symbols(records: dict[str, BaseTransformRecord], cmap: dict[int, str]) -> None:
+    """Share the mathematical axis without changing text-baseline punctuation."""
+    for ch in AXIS_SYMBOLS:
+        name = cmap[ord(ch)]
+        rec = records[name]
+        _, lo, _, hi = rec.path.bounds
+        dy = OPERATOR_CENTER_Y - (lo+hi) / 2
+        shape = rec.path.transform(translateY=dy)
+        records[name] = BaseTransformRecord(rec.fn, shape)
+
+
+def remove_collapsed_contours(path: pathops.Path) -> pathops.Path:
+    """Drop tiny overlap remnants that round to a point in the exported font."""
+    cleaned = pathops.Path()
+    for part in path.contours:
+        l, b, r, t = part.bounds
+        if round(l) != round(r) and round(b) != round(t):
+            cleaned.addPath(part)
+    return cleaned
+
+
+def build_compact_signs(engine: MonospaceEngine, records: dict[str, BaseTransformRecord],
+                        cmap: dict[int, str]) -> None:
+    """Fit each component of №, ℃ and ℉ independently of its neighbours."""
+    bold, k = engine.style.is_bold, engine.shear
+
+    def component(name, weight, left, bottom, width, height, slope=0):
+        src = record_to_skia_path(draw_glyph_recording(engine.get_var_gset(weight), name))
+        src = src.transform(1, 0, -k, 1)
+        l, b, r, t = src.bounds
+        sx, sy = width / (r-l), height / (t-b)
+        return src.transform(sx, 0, slope*sy, sy, left-sx*l-slope*sy*b, bottom-sy*b)
+
+    # Use a distinct small o and a short rule. Pivot the italic N and the
+    # raised o independently so the slant doesn't squeeze the o back down.
+    cap = component("N", 754 if bold else 536, 34 if k else 54, 72,
+                    570 if k else 644, 1346, k)
+    ring = component("o", 780 if bold else 620, 818 if k else 776, 955,
+                     360 if k else 404, 462, k * 0.50)
+    x0, x1 = (786, 1164) if k else (780, 1176)
+    height = 146 if bold else 116
+    bar = pathops.Path()
+    pen = bar.getPen()
+    pen.moveTo((x0, 836-height))
+    pen.lineTo((x0+k*height, 836))
+    pen.lineTo((x1+k*height, 836))
+    pen.lineTo((x1, 836-height))
+    pen.closePath()
+    cap.addPath(ring)
+    cap.addPath(bar)
+    name = cmap[ord("№")]
+    records[name] = BaseTransformRecord(records[name].fn, pathops.simplify(cap, fix_winding=True))
+
+    # Celsius and Fahrenheit inherit their upright drawings in both italics.
+    if k:
+        return
+    degree = component("degree", 696 if bold else 488, 42, 1130, 370, 370)
+    for char, letter, left, bottom, width, height in (
+        ("℃", "C", 322, -16, 862, 1266), ("℉", "F", 478, 0, 718, 1234)
+    ):
+        name = cmap[ord(char)]
+        shape = component(letter, 744 if bold else 495, left, bottom, width, height)
+        shape.addPath(degree)
+        records[name] = BaseTransformRecord(records[name].fn, pathops.simplify(shape, fix_winding=True))
+
+
+def make_combining_marks(engine: MonospaceEngine, names: set[str]) -> dict[str, pathops.Path]:
+    """Decompose before replacing any spacing components used by marks."""
+    glyphs = engine.static_tt.getGlyphSet()
+    marks = {}
+    for name in names:
+        raw = draw_glyph_recording(glyphs, name)
+        if not raw:
+            marks[name] = pathops.Path()
+            continue
+        # The free-standing triple/quadruple dots have no mark lookup in Inter.
+        # Their origin is *after* the preceding cell, as for enclosing marks.
+        base = name.split(".")[0]
+        if base in {"uni20DB", "uni20DC", "uni20E8"}:
+            count = 4 if base == "uni20DC" else 3
+            y = -300 if base == "uni20E8" else 1740
+            dot = "period.ss07" if name.endswith(".ss07") else "period"
+            src = record_to_skia_path(draw_glyph_recording(glyphs, dot))
+            x0, y0, x1, y1 = src.bounds
+            step = 1120 / count
+            size = step * (0.72 if engine.style.is_bold else 0.62)
+            scale = size / max(x1-x0, y1-y0)
+            path = pathops.Path()
+            for i in range(count):
+                x = -HALF_CELL + (i - (count - 1) / 2) * step
+                path.addPath(src.transform(scale, 0, 0, scale,
+                                           x - scale*(x0+x1)/2, y - scale*(y0+y1)/2))
+        else:
+            path = pathops.simplify(record_to_skia_path(raw), fix_winding=True)
+        if name == "uni030A":
+            # Fit a detached ring in the headroom above f. Keep both contours
+            # concentric and the same optical centre as the other top accents.
+            l, b, r, t = path.bounds
+            scale = 394 / (t - b)
+            path = path.transform(scale, 0, 0, scale, (l+r)*(1-scale)/2, (t+b)*(1-scale)/2)
+        # Inter places the horn and overlay strokes relative to the end of
+        # the previous advance. They have no mark-to-base positioning lookup.
+        if name in {"uni031B", "uni0337", "uni0338"}:
+            left, _, right, _ = skia_bounds_unsheared(path)
+            scale = min(1, (CELL_WIDTH - 24) / (right - left))
+            dx = max(-CELL_WIDTH + 12 - left*scale, min(0, -12 - right*scale))
+            path = path.transform(scale, 0, 0, 1, dx, 0)
+        marks[name] = fit_extreme_marks(BaseTransformRecord(lambda x: x, path), engine.shear).path
+    return marks
+
+
+def repair_mark_anchors(font: TTFont, shear: float) -> None:
+    """Complete Inter's partial GPOS base coverage for terminal text.
+
+    In a font with a mark lookup, shaping engines may leave a mark at the
+    next origin when the corresponding base is missing. Keep Inter's anchors
+    where available and constrain each class to the final one-cell bounds.
+    """
+    glyf = font["glyf"]
+    letters = {n for cp,n in font.getBestCmap().items()
+               if unicodedata.category(chr(cp)) in {"Ll", "Lu", "Lt", "Nd"}}
+    table = font["GPOS"].table
+    pairs = {}
+    bold = font["OS/2"].usWeightClass >= 700
+    glyph_ids = font.getReverseGlyphMap()
+    for lookup in font["GPOS"].table.LookupList.Lookup:
+        if lookup.LookupType != 4:
+            continue
+        for i, st in enumerate(lookup.SubTable):
+            assert st.ClassCount == 1
+            marks = {}
+            limits = {}
+            for name, rec in zip(st.MarkCoverage.glyphs, st.MarkArray.MarkRecord):
+                # The ring is tall and the double grave extends far to the
+                # left. Give each independent bounds in the top-mark lookup.
+                cls = {"uni030A": 1, "uni030F": 2}.get(name, 0)
+                ma = rec.MarkAnchor
+                marks[name] = (cls, ma)
+                g = glyf[name]
+                x, y = ma.XCoordinate, ma.YCoordinate
+                l,b,r,t = limits.get(cls, (-32768, -32768, 32767, 32767))
+                limits[cls] = (max(l, x - g.xMin + 10), max(b, y - g.yMin + DESCENDER + 8),
+                               min(r, x - g.xMax + CELL_WIDTH - 10), min(t, y - g.yMax + ASCENDER - 8))
+            existing = {n: rec.BaseAnchor[0] for n, rec in
+                        zip(st.BaseCoverage.glyphs, st.BaseArray.BaseRecord)}
+            bases = {}
+            for n in existing.keys() | letters:
+                g = glyf[n]
+                anchor = existing.get(n)
+                if anchor is not None:
+                    x, y = anchor.XCoordinate, anchor.YCoordinate
+                else:
+                    y = max(X_HEIGHT, g.yMax) if "acutecomb" in marks else 0
+                    x = HALF_CELL + shear * (y - ITALIC_PIVOT_Y)
+                    if "uni0328" in marks:
+                        x = g.xMax - 80
+                if "acutecomb" in marks and n in ("b", "d", "dcroat", "Ldot", "uni0491", "uni04BA"):
+                    # The original anchors sit below the top of the stem.
+                    x += shear * (g.yMax - y)
+                    y = g.yMax
+                if "acutecomb" in marks and n == "uni0490":
+                    # Fit between the top bar and the ascender, left of Ґ's hook.
+                    hook = min(px for px, py in g.coordinates if py > CAP_HEIGHT)
+                    x = hook / 2 - shear * 140
+                    y = g.yMax
+                # Place below-marks beside a descender, not underneath it.
+                if "dotbelow" in marks and g.numberOfContours and g.yMin < -160:
+                    tail = [px for px,py in g.coordinates if py < -90]
+                    if tail:
+                        if n in ("uni0414", "uni0434"):  # Д д have two feet.
+                            x = HALF_CELL - shear * 320
+                        elif n in ("uni03CF", "uni03D7"):  # Ϗ ϗ have a diagonal tail.
+                            x = min(tail) / 2
+                        else:
+                            x = min(tail)/2 if min(tail) > CELL_WIDTH-max(tail) else (CELL_WIDTH+max(tail))/2
+                        y = 0
+                bases[n] = {cls: buildAnchor(round(max(l, min(x, r))), round(max(b, min(y, t))))
+                            for cls,(l,b,r,t) in limits.items()}
+            if "dotbelow" in marks:
+                pairs = _position_below_marks(glyf, marks, bases, bold, shear)
+            lookup.SubTable[i] = buildMarkBasePosSubtable(marks, bases, glyph_ids)
+
+    # Explicitly attach the horn and overlays to the end of the cell. Without
+    # anchors Core Text guesses placement and can expand the run's advance.
+    overlays = buildMarkBasePosSubtable(
+        {n: (0, buildAnchor(0, 0)) for n in ("uni031B", "uni0337", "uni0338")},
+        {n: {0: buildAnchor(CELL_WIDTH, 0)} for n in letters}, glyph_ids)
+    feature = next(r.Feature for r in table.FeatureList.FeatureRecord if r.FeatureTag == "mark")
+    for subtables in ([overlays], buildPairPosGlyphs(pairs, glyph_ids)):
+        feature.LookupListIndex.append(len(table.LookupList.Lookup))
+        table.LookupList.Lookup.append(buildLookup(subtables, table="GPOS"))
+    feature.LookupCount = len(feature.LookupListIndex)
+    table.LookupList.LookupCount = len(table.LookupList.Lookup)
+
+
+def _position_below_marks(glyf, marks, bases, bold: bool, shear: float) -> dict:
+    """Attach both marks explicitly. Pair adjustments move only the base."""
+    # Preserve the common anchor on ordinary letters. Long descenders need
+    # independent anchors for the dot and the taller comma.
+    marks["commabelowcmb"] = (1, marks["commabelowcmb"][1])
+    for anchors in bases.values():
+        anchors[1] = anchors[0]
+    pairs = {}
+    dx = -min(60, glyf["g"].xMin - 16)
+    lifts = ((48, 150) if bold else (0, 0)) if shear else ((150, 270) if bold else (40, 240))
+    for i, mark in enumerate(("dotbelow", "commabelowcmb")):
+        g = glyf[mark]
+        right = CELL_WIDTH - 22 - g.xMax
+        # The comma leans into the right stroke of χ. Bias its centre left.
+        middle = (624, 575)[i] - round(shear * (770, 860)[i])
+        for name, shift, lift, origin in (
+            ("g", dx, lifts[i], right),
+            ("uni04B1", 0, (8, 116)[i] if bold and not shear else 0, right),
+            ("chi", 0, ((110, 252) if bold else (0, 100))[i], middle - (g.xMin + g.xMax)//2),
+        ):
+            cls, anchor = marks[mark]
+            bases[name][cls] = buildAnchor(origin + anchor.XCoordinate,
+                                           DESCENDER + 16 - g.yMin + anchor.YCoordinate)
+            if shift or lift:
+                pairs[name, mark] = (buildValue({"XPlacement": shift, "YPlacement": lift}), None)
+    return pairs
+
+
+def fit_extreme_marks(rec: BaseTransformRecord, shear: float) -> BaseTransformRecord:
+    """Fit tall stacked accents without shortening the letters underneath."""
+    _, lo, _, hi = rec.path.bounds
+    if lo >= DESCENDER and hi <= ASCENDER:
+        return rec
+    top, bottom = ASCENDER - 8, DESCENDER + 8
+    def project(x, y):
+        if hi > ASCENDER and y > 1510:
+            ny = 1510 + (y - 1510) * (top - 1510) / (hi - 1510)
+        elif lo < DESCENDER and y < 0:
+            ny = y * bottom / lo
+        else:
+            return x, y
+        return x + shear * (ny - y), ny
+
+    pen = RecordingPen()
+    rec.path.draw(pen)
+    return BaseTransformRecord(rec.fn, record_to_skia_path(pen.value, project))

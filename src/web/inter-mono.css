@@ -1,0 +1,41 @@
+/* Inter Mono — WebFont CSS Stylesheet */
+
+@font-face {
+  font-family: 'Inter Mono';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('./woff2/InterMono-Regular.woff2') format('woff2'),
+       url('./otf/InterMono-Regular.otf') format('opentype'),
+       url('./ttf/InterMono-Regular.ttf') format('truetype');
+}
+
+@font-face {
+  font-family: 'Inter Mono';
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url('./woff2/InterMono-Italic.woff2') format('woff2'),
+       url('./otf/InterMono-Italic.otf') format('opentype'),
+       url('./ttf/InterMono-Italic.ttf') format('truetype');
+}
+
+@font-face {
+  font-family: 'Inter Mono';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('./woff2/InterMono-Bold.woff2') format('woff2'),
+       url('./otf/InterMono-Bold.otf') format('opentype'),
+       url('./ttf/InterMono-Bold.ttf') format('truetype');
+}
+
+@font-face {
+  font-family: 'Inter Mono';
+  font-style: italic;
+  font-weight: 700;
+  font-display: swap;
+  src: url('./woff2/InterMono-BoldItalic.woff2') format('woff2'),
+       url('./otf/InterMono-BoldItalic.otf') format('opentype'),
+       url('./ttf/InterMono-BoldItalic.ttf') format('truetype');
+}
