@@ -22,6 +22,10 @@ Y1 = float(ASCENDER)
 YM = float(BOX_MID_Y)
 CELL_H = Y1 - Y0
 POWERLINE_CPS = {0xE0A0, 0xE0A1, 0xE0A2, 0xE0B0, 0xE0B1, 0xE0B2, 0xE0B3}
+SOLID_SEPARATORS = {0xE0B0, 0xE0B2}
+# At 13 pt, iTerm2 rounds the 7.82 pt advance to 8 pt. Extend the ink
+# to that boundary without moving the next cell or widening the chevrons.
+SEPARATOR_WIDTH = CELL_WIDTH + 28
 
 
 def _rect(xa: float, ya: float, xb: float, yb: float) -> pathops.Path:
@@ -114,10 +118,16 @@ def generate_powerline_glyphs(is_bold: bool) -> dict[int, tuple[str, pathops.Pat
     lock = _diff(body, keyhole)
 
     paths = {0xE0A0: branch, 0xE0A1: line_number, 0xE0A2: lock}
-    # Vertices land exactly on the cell edges, including in the italic faces.
+    # Centre the tip between the two middle pixel rows with Core Text
+    # smoothing. Clip the lower diagonal at the row edge to keep both
+    # slopes equal without painting into the following line.
+    tip = YM - 16
+    foot = SEPARATOR_WIDTH * (1 - (tip - Y0) / (Y1 - tip))
+    solid = _polygon((0, Y0), (foot, Y0), (SEPARATOR_WIDTH, tip), (0, Y1))
+    paths[0xE0B0] = solid
+    paths[0xE0B2] = solid.transform(-1, 0, 0, 1, SEPARATOR_WIDTH, 0)
     for cp, start, end in ((0xE0B0, X0, X1), (0xE0B2, X1, X0)):
         inset = math.copysign(236 if is_bold else 180, end - start)
-        paths[cp] = _polygon((start, Y0), (end, YM), (start, Y1))
         paths[cp + 1] = _polygon(
             (start, Y0), (start + inset, Y0), (end, YM), (start + inset, Y1),
             (start, Y1), (end - inset, YM),

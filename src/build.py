@@ -34,7 +34,9 @@ from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTFont, newTable
 
 from arrows import ARROWS
-from box_drawing import POWERLINE_CPS, generate_box_and_block_glyphs, generate_powerline_glyphs, parse_box_drawing_arms
+from box_drawing import (POWERLINE_CPS, SEPARATOR_WIDTH, SOLID_SEPARATORS,
+                         generate_box_and_block_glyphs, generate_powerline_glyphs,
+                         parse_box_drawing_arms)
 from coding_glyphs import (
     DIGITS,
     FRACTIONS,
@@ -88,8 +90,8 @@ from metrics import (
     StyleSpec,
 )
 
-VERSION = "1.215"
-RELEASE_VERSION = "1.2.15"
+VERSION = "1.216"
+RELEASE_VERSION = "1.2.16"
 VERSION_STR = f"Version {VERSION}; Inter Mono v{RELEASE_VERSION} (based on Inter v4.1)"
 OFL_COPYRIGHT = (
     "Copyright (c) 2016-2024 The Inter Project Authors (https://github.com/rsms/inter). "
@@ -834,7 +836,7 @@ def _validate_coding_glyphs(font: TTFont, style: StyleSpec, path: Path) -> None:
         if cp == 0x2502 or cp >= 0xE0B0:
             assert (y0, y1) == (DESCENDER, ASCENDER)
         if cp >= 0xE0B0:
-            assert (x0, x1) == (0, CELL_WIDTH)
+            assert (x0, x1) == (0, SEPARATOR_WIDTH if cp in SOLID_SEPARATORS else CELL_WIDTH)
 
 
 def _validate_small_forms(font: TTFont, style: StyleSpec, path: Path) -> None:
@@ -913,6 +915,7 @@ def _validate_optics(font: TTFont, path: Path) -> None:
     for cp, name in cmap.items():
         if unicodedata.category(chr(cp)).startswith("M"):
             assert font["hmtx"][name][0] == 0, f"{path}: spacing mark {name}"
+    solid_names = {cmap[cp] for cp in SOLID_SEPARATORS}
     for name, (width, _) in font["hmtx"].metrics.items():
         if width:
             shape = record_to_skia_path(draw_glyph_recording(gs, name))
@@ -920,7 +923,8 @@ def _validate_optics(font: TTFont, path: Path) -> None:
                 continue
             assert _outer_clockwise(shape) == ("glyf" in font), (path, name, "winding")
             l, b, r, t = shape.bounds
-            assert 0 <= l < r <= CELL_WIDTH and DESCENDER <= b < t <= ASCENDER, (
+            limit = SEPARATOR_WIDTH if name in solid_names else CELL_WIDTH
+            assert 0 <= l < r <= limit and DESCENDER <= b < t <= ASCENDER, (
                 path, name, shape.bounds
             )
     colon, semi = (sorted(p.bounds[1::2] for p in record_to_skia_path(outlines(ch)).contours)
@@ -941,8 +945,7 @@ def _validate_optics(font: TTFont, path: Path) -> None:
     for ch in "+-=*<>~±×÷≠≈≤≥−/\\·" + AXIS_SYMBOLS:
         lo, hi = bounds(ch)[1::2]
         assert abs((lo + hi)/2 - OPERATOR_CENTER_Y) < 2, f"{path}: operator {ch}"
-    # Every spacing outline is already contained in its cell. Positive
-    # bearings keep these signs apart even beside a full block or another
+    # Positive bearings keep these signs apart even beside a full block or another
     # weight, without relying on kerning or contextual alternatives.
     spaced = ARROWS + "%&¥ϕф‖‾™√∫⌦⌫■□▢▲△▶▷►▻▼▽◀◁◄◅◆◇○●★☆⚠"
     if not font["head"].macStyle & 2:
@@ -1004,6 +1007,16 @@ def _validate_terminal_grid(font: TTFont, path: Path) -> None:
 
     def outline(cp: int):
         return draw_glyph_recording(glyphs, cmap[cp])
+
+    # Solid Powerline separators must cover a full rounded terminal cell.
+    # Check the exported points so a side-bearing shift cannot open a seam.
+    right, left = (record_to_skia_path(outline(cp)) for cp in (0xE0B0, 0xE0B2))
+    assert set(right.points) == {(SEPARATOR_WIDTH - x, y) for x, y in left.points}, path
+    assert {(0, DESCENDER), (0, ASCENDER)} <= set(right.points), path
+    tip_x, tip_y = max(right.points)
+    scale = 13 / font["head"].unitsPerEm
+    assert abs(tip_x * scale - round(CELL_WIDTH * scale)) < 0.01, path
+    assert abs((tip_y - DESCENDER) * scale - CELL_HEIGHT * scale / 2) < 0.125, path
 
     # At common terminal sizes, rounding the whole row and rounding its
     # ascent/descent separately should put the bar on the same pixel centre.
