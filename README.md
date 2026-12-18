@@ -2,6 +2,8 @@
 
 Inter Mono 是一款基于 [Inter](https://github.com/rsms/inter) 的等宽字体，适用于代码编辑器和终端。提供 Regular、Italic、Bold 和 Bold Italic 四种样式。
 
+> 本仓库完全由 GPT 生成。
+
 ## 试排与安装
 
 在 [GitHub Releases](https://github.com/AgentXK/InterMono/releases/latest) 下载字体。想先试排，可以将仓库下载到本地，在浏览器中打开 [dist/specimen.html](dist/specimen.html)，输入自己的代码，调整字号，切换粗体和斜体。
