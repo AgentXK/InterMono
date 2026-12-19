@@ -1,0 +1,155 @@
+"""Hint the final, fixed-pitch text outlines without moving grid symbols."""
+from __future__ import annotations
+
+from io import BytesIO
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unicodedata
+
+import freetype as ft
+from fontTools.pens.recordingPen import RecordingPen
+from fontTools.ttLib import TTFont
+from ttfautohint import ttfautohint
+
+
+_DOTTED = "ijіј"  # Latin and Cyrillic pairs
+_MIN_PPEM, _MAX_PPEM = 8, 32
+
+
+# Avoid snapping individual pieces of terminal graphics and code punctuation.
+# Superscripts and fractions also have their own vertical positions within a cell.
+def _text_glyphs(font: TTFont) -> set[str]:
+    return {name for cp, name in font.getBestCmap().items()
+            if unicodedata.category(chr(cp)) in {"Lu", "Ll", "Lt", "Nd"}}
+
+
+def _dot_controls(font: TTFont) -> str:
+    """Locate the actual TT point ranges after conversion and contour reversal."""
+    bold = font["OS/2"].usWeightClass >= 700
+    cmap = font.getBestCmap()
+    controls = []
+    for ch in "0" + _DOTTED:
+        name = cmap[ord(ch)]
+        glyph = font["glyf"][name]
+        start = 0
+        contours = []
+        for end in glyph.endPtsOfContours:
+            ys = [y for _, y in glyph.coordinates[start:end+1]]
+            contours.append((max(ys) - min(ys), start, end))
+            start = end + 1
+        height, first, last = min(contours)
+        assert 200 <= height <= 340, (name, height)
+        points = f"{first}-{last}"
+        if ch == "0":
+            # Exclude the central dot from stem detection. Its outer bowl
+            # still fits the same alignment zones as the other digits.
+            controls.append(f"{name} nodir {points}")
+        elif bold:
+            # Tweak the whole dot before interpolation, never its x position.
+            sizes = "10,16" if ch in "ij" else "10-13"
+            controls.append(f"{name} touch {points} yshift 0.25 @ {sizes}")
+        else:
+            # At these ppem sizes the auto-fitted dot nearly hits the flag.
+            controls.append(f"{name} touch {points} yshift 0.875 @ 12-13,19-20")
+    return "\n".join(controls) + "\n"
+
+
+def hint_truetype(font: TTFont) -> None:
+    """Install bytecode only. Keep the original glyphs, metrics and naming."""
+    buf = BytesIO()
+    font.save(buf)
+    with TemporaryDirectory() as temp:
+        controls = Path(temp) / "dots.txt"
+        controls.write_text(_dot_controls(font), encoding="ascii")
+        data = ttfautohint(
+            in_buffer=buf.getvalue(), control_file=str(controls), no_info=True,
+            hinting_range_min=_MIN_PPEM, hinting_range_max=_MAX_PPEM, hinting_limit=_MAX_PPEM,
+            # Letterlike symbols such as ℓ and Å need Latin zones as well.
+            # The generic fallback produces invalid references at some sizes.
+            fallback_script="latn", increase_x_height=0,
+        )
+    hinted = TTFont(BytesIO(data))
+    assert hinted.getGlyphOrder() == font.getGlyphOrder()
+    for tag in ("cvt ", "prep", "fpgm", "maxp"):
+        font[tag] = hinted[tag]
+    for name in _text_glyphs(font):
+        target, source = font["glyf"][name], hinted["glyf"][name]
+        # Bytecode references individual points by number.
+        assert (target.coordinates == source.coordinates and
+                target.endPtsOfContours == source.endPtsOfContours), name
+        target.program = source.program
+
+
+def hint_cff(font: TTFont, output: Path) -> None:
+    """Use the font's own alignment zones and stem widths for CFF Type 2."""
+    with TemporaryDirectory() as temp:
+        src, dst, names = (Path(temp) / s for s in ("input.otf", "hinted.otf", "glyphs.txt"))
+        font.save(src)
+        names.write_text(",".join(sorted(_text_glyphs(font))), encoding="ascii")
+        subprocess.run([
+            sys.executable, "-m", "afdko.otfautohint", "-p", "1", "--no-flex",
+            "--ignore-fontinfo", "--glyphs-file", str(names), "-o", str(dst), "--", str(src),
+        ], check=True)
+        # Verify the serialized curves, including the original contour order.
+        with TTFont(src) as before, TTFont(dst) as after:
+            left, right = before.getGlyphSet(), after.getGlyphSet()
+            assert before["hmtx"].metrics == after["hmtx"].metrics
+            for name in before.getGlyphOrder():
+                a, b = RecordingPen(), RecordingPen()
+                left[name].draw(a)
+                right[name].draw(b)
+                assert a.value == b.value, (output, name, "outline changed during CFF hinting")
+        output.write_bytes(dst.read_bytes())
+
+
+def validate_hints(font: TTFont, path: Path) -> None:
+    """Check actual instructions after TTF, WOFF2 and OTF serialization."""
+    expected = _text_glyphs(font)
+    if "glyf" in font:
+        assert all(tag in font and font.getTableData(tag) for tag in ("cvt ", "prep", "fpgm")), path
+        glyf = font["glyf"]
+        actual = {n for n in font.getGlyphOrder()
+                  if glyf[n].numberOfContours and glyf[n].program.getBytecode()}
+    else:
+        charstrings = font["CFF "].cff.topDictIndex[0].CharStrings
+        operators = {"hstem", "vstem", "hstemhm", "vstemhm", "hintmask", "cntrmask"}
+        actual = set()
+        for n in font.getGlyphOrder():
+            cs = charstrings[n]
+            cs.decompile()
+            if operators.intersection(cs.program):
+                actual.add(n)
+    assert actual == expected, (path, "unexpected hint coverage", sorted(actual ^ expected))
+
+
+def validate_rendered_hints(font: TTFont, path: Path, data: bytes) -> None:
+    """Run the embedded instructions, including size-specific branches."""
+    face = ft.Face(BytesIO(data))
+    # Disable FreeType's own auto-hinter and report malformed instructions
+    # instead of silently falling back to the unhinted outlines.
+    flags = ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_PEDANTIC
+    cmap = font.getBestCmap()
+    dotted = {cmap[ord(ch)] for ch in _DOTTED}
+    metrics = font["hmtx"].metrics
+    glyphs = [(font.getGlyphID(n), n) for n in sorted(set(cmap.values()))]
+    for ppem in range(_MIN_PPEM, _MAX_PPEM + 1):
+        face.set_pixel_sizes(0, ppem)
+        face.load_char(" ", flags)
+        advance = face.glyph.advance.x
+        for gid, name in glyphs:
+            try:
+                face.load_glyph(gid, flags)
+            except ft.FT_Exception as exc:
+                raise ValueError(f"{path.name} {name} at {ppem} ppem: {exc}") from exc
+            expected = advance if metrics[name][0] else 0
+            assert face.glyph.advance.x == expected, (path, name, ppem, "hinted advance")
+            if name in dotted and ppem >= 10:
+                outline = face.glyph.outline
+                assert len(outline.contours) == 2, (path, name, ppem)
+                split = outline.contours[0] + 1
+                ys = [y for _, y in outline.points]
+                lower, upper = sorted((ys[:split], ys[split:]), key=min)
+                # FreeType uses 26.6 pixel coordinates. Keep half a pixel clear.
+                assert min(upper) - max(lower) >= 32, (path, name, ppem, "dot too close")

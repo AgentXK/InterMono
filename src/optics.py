@@ -392,6 +392,9 @@ def repair_mark_anchors(font: TTFont, shear: float) -> None:
     glyf = font["glyf"]
     letters = {n for cp,n in font.getBestCmap().items()
                if unicodedata.category(chr(cp)) in {"Ll", "Lu", "Lt", "Nd"}}
+    # The dotted circle must also accept a mark on its own, in one cell.
+    circle = font.getBestCmap()[0x25CC]
+    letters.add(circle)
     table = font["GPOS"].table
     pairs = {}
     bold = font["OS/2"].usWeightClass >= 700
@@ -424,7 +427,7 @@ def repair_mark_anchors(font: TTFont, shear: float) -> None:
                     x, y = anchor.XCoordinate, anchor.YCoordinate
                 else:
                     y = max(X_HEIGHT, g.yMax) if "acutecomb" in marks else 0
-                    x = HALF_CELL + shear * (y - ITALIC_PIVOT_Y)
+                    x = HALF_CELL if n == circle else HALF_CELL + shear * (y - ITALIC_PIVOT_Y)
                     if "uni0328" in marks:
                         x = g.xMax - 80
                 if "acutecomb" in marks and n in ("b", "d", "dcroat", "Ldot", "uni0491", "uni04BA"):

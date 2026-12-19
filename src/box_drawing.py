@@ -12,7 +12,7 @@ import math
 import unicodedata
 import pathops
 
-from metrics import ASCENDER, BOX_MID_Y, CAP_HEIGHT, CELL_WIDTH, DESCENDER, HALF_CELL
+from metrics import ASCENDER, BOX_MID_Y, CAP_HEIGHT, CELL_WIDTH, DESCENDER, HALF_CELL, UPM
 
 X0 = 0.0
 X1 = float(CELL_WIDTH)       # 1232.0
@@ -22,10 +22,13 @@ Y1 = float(ASCENDER)
 YM = float(BOX_MID_Y)
 CELL_H = Y1 - Y0
 POWERLINE_CPS = {0xE0A0, 0xE0A1, 0xE0A2, 0xE0B0, 0xE0B1, 0xE0B2, 0xE0B3}
-SOLID_SEPARATORS = {0xE0B0, 0xE0B2}
-# At 13 pt, iTerm2 rounds the 7.82 pt advance to 8 pt. Extend the ink
-# to that boundary without moving the next cell or widening the chevrons.
+# At 13 pt, iTerm2 rounds the 7.82 pt advance to 8 pt. Both triangles
+# use that span for the diagonals, keeping their tips in place.
 SEPARATOR_WIDTH = CELL_WIDTH + 28
+# The flat edge of the left-pointing triangle meets a solid background.
+# Cover the largest rounded-up cell (7 pt at 11 pt) on that side only.
+SEPARATOR_EDGE = math.ceil(7 * UPM / 11)
+SEPARATOR_EXTENTS = {0xE0B0: SEPARATOR_WIDTH, 0xE0B2: SEPARATOR_EDGE}
 
 
 def _rect(xa: float, ya: float, xb: float, yb: float) -> pathops.Path:
@@ -123,9 +126,11 @@ def generate_powerline_glyphs(is_bold: bool) -> dict[int, tuple[str, pathops.Pat
     # slopes equal without painting into the following line.
     tip = YM - 16
     foot = SEPARATOR_WIDTH * (1 - (tip - Y0) / (Y1 - tip))
-    solid = _polygon((0, Y0), (foot, Y0), (SEPARATOR_WIDTH, tip), (0, Y1))
-    paths[0xE0B0] = solid
-    paths[0xE0B2] = solid.transform(-1, 0, 0, 1, SEPARATOR_WIDTH, 0)
+    paths[0xE0B0] = _polygon((0, Y0), (foot, Y0), (SEPARATOR_WIDTH, tip), (0, Y1))
+    paths[0xE0B2] = _polygon(
+        (SEPARATOR_EDGE, Y0), (SEPARATOR_WIDTH - foot, Y0), (0, tip),
+        (SEPARATOR_WIDTH, Y1), (SEPARATOR_EDGE, Y1),
+    )
     for cp, start, end in ((0xE0B0, X0, X1), (0xE0B2, X1, X0)):
         inset = math.copysign(236 if is_bold else 180, end - start)
         paths[cp + 1] = _polygon(

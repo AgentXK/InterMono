@@ -33,9 +33,10 @@ def _expand(ranges: str) -> frozenset[int]:
 
 
 CORE = _expand(_RANGES)
-# All of these were in all four Inter Mono 1.2.4 faces. Preserve a readable
-# allowlist rather than re-enabling whole Unicode blocks or private aliases.
+# Keep an explicit list of additions from Inter's four styles so we do
+# not re-enable entire Unicode blocks or private aliases.
 RESTORED = {
+    "Latin case pairs": "ɛƑ",
     "Pinyin": "ǏǑǓǕǗǙǛḾḿǸǹ",
     "Superscript letters": "ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻ",
     "Subscript letters": "ₐₑₒₓₔₕₖₗₘₙₚₛₜᵢᵣᵤᵥⱼ",
@@ -48,8 +49,13 @@ RESTORED = {
     "Currency": "₩₹₺₪₱฿",
 }
 SCRIPT_LETTERS = RESTORED["Superscript letters"] + RESTORED["Subscript letters"]
-REPERTOIRE = CORE.union(map(ord, "".join(RESTORED.values())))
-assert len(CORE) == 986 and len(REPERTOIRE) == 1099
+STATUS_SIGNS = "❯❮✔✘≡☐☑☒▸▹◂◃◉◎✕✖\uFFFD◌"
+MATH_SIGNS = "∈∉∩∪⊂⊃⊆⊇∀∃∧∨⊤⊥∇∝∓∘⋅∗≪≫≃≅≢⌈⌉⌊⌋⟨⟩⋯⋮⋰⋱"
+EXTRA_ARROWS = "⇠⇡⇢⇣⇑⇓⇕↲↤↦⇄⇆"
+BRAILLE = range(0x2800, 0x2900)
+ADDITIONS = frozenset(map(ord, STATUS_SIGNS + MATH_SIGNS + EXTRA_ARROWS)).union(BRAILLE)
+REPERTOIRE = CORE.union(map(ord, "".join(RESTORED.values())), ADDITIONS)
+assert len(CORE) == 986 and len(ADDITIONS) == 321 and len(REPERTOIRE) == 1422
 
 
 def restrict_repertoire(font: TTFont) -> None:

@@ -96,10 +96,15 @@ def build_dotted_zero(engine: MonospaceEngine, orig_adv: int) -> BaseTransformRe
     cx_u = engine.target_center_unsheared()
 
     target_w = 1020.0 if bold else 992.0
-    plain_rec = engine.transform_general_glyph("zero", orig_adv, forced_target_width=target_w)
+    # Keep the outside width in rhythm with the other figures. Open the
+    # counter as well as shrinking the dot so it stays visible in bold.
+    plain_rec = engine.transform_general_glyph(
+        "zero", orig_adv, forced_target_width=target_w,
+        extra_weight_boost=-90 if bold else 0,
+    )
 
     period_raw = draw_glyph_recording(engine.gs_base, "period")
-    dot_diam = 242.0 if bold else 248.0
+    dot_diam = 212.0 if bold else 248.0
     pb = rec_bounds_unsheared(period_raw, shear)
     assert pb is not None
     pw = pb[2] - pb[0]
@@ -679,25 +684,51 @@ def build_coding_j_and_dotlessj(engine: MonospaceEngine) -> dict[str, BaseTransf
     }
 
 
+def build_hooked_F(engine: MonospaceEngine) -> BaseTransformRecord:
+    """Fit Inter's Ƒ by shortening the arms and hook, preserving the F stem."""
+    k = engine.shear
+    src = draw_glyph_recording(engine.gs_base, "uni0191")
+    left, bottom, right, top = rec_bounds_unsheared(src, k)
+    # Inter uses its plain F as the upper component. The two baseline
+    # points give the stem edges without relying on a contour index.
+    plain = draw_glyph_recording(engine.gs_base, "F")
+    a, b = sorted(x for _, pts in plain for x, y in pts if y == 0)
+    # On a slant the hook and top arm reach opposite corners of the cell.
+    width = CELL_WIDTH - 64 - k * (top - bottom) if k else (1096 if engine.style.is_bold else 1068)
+    start = HALF_CELL - width / 2 - (k * (top + bottom) / 2 if k else 16)
+    scale = (width - (b - a)) / (right - left - (b - a))
+
+    def project(x):
+        stem = max(0, min(x, b) - a)
+        return start + stem + scale * (x - left - stem)
+
+    path = record_to_skia_path(src, lambda x, y: (project(x - k*y) + k*y, y))
+    return BaseTransformRecord(project, pathops.simplify(path, fix_winding=True))
+
+
 def build_coding_w(engine: MonospaceEngine, name: str) -> BaseTransformRecord:
     """Spread W's stems and lower the middle peak to open both counters."""
     small = name == "w"
     bold, k = engine.style.is_bold, engine.shear
     height = X_HEIGHT if small else CAP_HEIGHT
-    half = 566 if small else 576
-    stem = 222 if bold else 164
+    # Leave a little daylight between the top terminals in runs like www.
+    # Lower both inner turns to avoid dark joins at the feet.
+    half = 554 if small else 562
+    stem = 204 if bold else 156
     peak = round((0.89 if small else 0.82) * height)
-    turn = (278 if small else 364) if bold else (185 if small else 230)
-    under = peak - ((360 if small else 446) if bold else (238 if small else 294))
-    mid = 95 if bold else 76
-    outer, foot, valley = (366, 232, 225) if bold else (354, 186, 244)
+    turn = (246 if small else 324) if bold else (173 if small else 216)
+    under = peak - ((316 if small else 384) if bold else (222 if small else 270))
+    mid = 86 if bold else 72
+    outer, foot, valley = (366, 218, 225) if bold else (354, 178, 244)
+    if k and not small:
+        # With a full cap-height slant the left foot projects past the top.
+        outer = 350
     side = [(-half, height), (-half+stem, height), (-valley, turn), (-mid, peak)]
     points = side + [(-x, y) for x, y in reversed(side)]
     points += [(outer, 0), (outer-foot, 0), (0, under), (foot-outer, 0), (-outer, 0)]
 
-    # Keep the wide top centred even when slanted. A steeper left leg
-    # makes room for the italic's lower terminal without reducing its weight.
-    center = HALF_CELL - k * height
+    # Centre the full ink span, including any projecting left foot.
+    center = HALF_CELL - k * height + max(0, outer + k * height - half) / 2
     path = pathops.Path()
     pen = path.getPen()
     for i, (x, y) in enumerate(points):
@@ -750,11 +781,11 @@ def build_coding_capital_M(engine: MonospaceEngine) -> BaseTransformRecord:
     xl = cx_u - half_w
     xr = cx_u + half_w
 
-    stem_w = 276.0 if bold else 178.0
-    shoulder_w = 318.0 if bold else 236.0
-    v_tip_half = 96.0 if bold else 68.0
-    v_bot_y = 432.0 if bold else 420.0
-    v_crotch_y = 782.0 if bold else 680.0
+    stem_w = 260.0 if bold else 174.0
+    shoulder_w = 296.0 if bold else 228.0
+    v_tip_half = 88.0 if bold else 65.0
+    v_bot_y = 440.0 if bold else 420.0
+    v_crotch_y = 810.0 if bold else 690.0
 
     join_y = 1040.0 if bold else 1140.0
     trap_y = 1200.0 if bold else 1285.0
@@ -797,33 +828,34 @@ def build_dejavu_inter_at(engine: MonospaceEngine, y_offset: float = 0.0) -> Bas
     shear = engine.shear
     cx_u = engine.target_center_unsheared()
 
-    # Balanced sidebearings (~74u left/right -> width ~1084 Reg, ~1100 Bold)
-    x_out_l = cx_u - (550.0 if bold else 542.0)
-    w_out_l = 188.0 if bold else 142.0
+    # Distribute the available space between the outer loop and inner bowl.
+    half_width = 568.0 if bold else 560.0
+    x_out_l = cx_u - half_width
+    w_out_l = 180.0 if bold else 142.0
     x_in_l = x_out_l + w_out_l
 
-    x_stem_r = cx_u + (550.0 if bold else 542.0)
-    w_stem = 192.0 if bold else 144.0
+    x_stem_r = cx_u + half_width
+    w_stem = 184.0 if bold else 144.0
     x_stem_l = x_stem_r - w_stem
 
-    # Inner single-storey `a` bowl left edge (wide ~190u white gap from x_in_l!)
+    # Inner single-storey `a` bowl left edge.
     x_bowl_l = cx_u - (198.0 if bold else 204.0)
-    w_bowl = 184.0 if bold else 140.0
+    w_bowl = 174.0 if bold else 140.0
     x_cnt_l = x_bowl_l + w_bowl
     x_cnt_r = x_stem_l
 
     y_top_out = (1416.0 if not bold else 1424.0) + y_offset
-    h_top = 176.0 if bold else 134.0
+    h_top = 170.0 if bold else 134.0
     y_top_in = y_top_out - h_top
 
     y_bot_out = (-310.0 if not bold else -320.0) + y_offset
-    h_bot = 176.0 if bold else 134.0
+    h_bot = 170.0 if bold else 134.0
     y_bot_in = y_bot_out + h_bot
 
     y_mid = 548.0 + y_offset
     y_bowl_top = (1000.0 if bold else 988.0) + y_offset
     y_bowl_bot = (96.0 if bold else 108.0) + y_offset
-    h_bowl_tb = 170.0 if bold else 130.0
+    h_bowl_tb = 162.0 if bold else 130.0
     y_cnt_top = y_bowl_top - h_bowl_tb
     y_cnt_bot = y_bowl_bot + h_bowl_tb
 
@@ -966,7 +998,7 @@ def build_solid_percent(engine: MonospaceEngine, lower_count: int = 1) -> BaseTr
     # Diagonal left edge, horizontal run and thickness, dot diameter, dot
     # centre inset from cap/baseline, upper centre x and lower centres x.
     if lower_count == 1:
-        run, stroke, diameter = (722, 222, 510) if bold else (768, 158, 452)
+        run, stroke, diameter = (722, 212, 480) if bold else (768, 158, 452)
         x0 = HALF_CELL - (run + stroke) / 2
         top = 304 if bold else 286
         inset, row = 266, (CELL_WIDTH - top,)
@@ -1046,6 +1078,13 @@ def build_enlarged_punctuation_and_operators(
     out["percent"] = build_solid_percent(engine)
     out["perthousand"] = build_solid_percent(engine, 2)
     out["uni2031"] = build_solid_percent(engine, 3)
+    # The italic's top-right tip and bottom-left tip need equal clearance.
+    hash_width = 1036 if shear else (1112 if bold else 1088)
+    out["numbersign"] = engine.transform_general_glyph(
+        "numbersign", hmtx["numbersign"][0], forced_target_width=hash_width,
+        x_bias=HALF_CELL - cx_u - shear * CAP_HEIGHT / 2,
+        extra_weight_boost=-28 if bold else 0,
+    )
 
     # Use Inter's case asterisk for its shape, then centre it with the operators below.
     ast_src = "asterisk.case" if "asterisk.case" in hmtx else "asterisk"
@@ -1074,7 +1113,7 @@ def build_enlarged_punctuation_and_operators(
     # 3. Share both horizontal edges across the +, - and mathematical minus.
     axis = OPERATOR_CENTER_Y
     half_stroke = 124 if bold else 84
-    for name, half_width in (("hyphen", 448 if bold else 440), ("minus", 470), ("plus", 492)):
+    for name, half_width in (("hyphen", 460), ("minus", 470), ("plus", 492)):
         slope = shear if name == "hyphen" else 0
         center = HALF_CELL - slope * axis
         rule = _rect_unsheared(center - half_width, axis - half_stroke,
@@ -1228,14 +1267,11 @@ def build_enlarged_punctuation_and_operators(
                 )
 
     # 8. Core math/comparison/pipe operators (`+ = < > | / \`) & delimiters (`( ) [ ] { }`)
-    for op_g, tw in (
-        ("equal", 956.0),
-        ("less", 968.0),
-        ("greater", 968.0),
-    ):
+    # Match side bearings in strings such as ==, =>, <= and >=.
+    for op_g in ("equal", "less", "greater"):
         if op_g in hmtx:
             out[op_g] = engine.transform_general_glyph(
-                op_g, hmtx[op_g][0], forced_target_width=tw, extra_weight_boost=25.0
+                op_g, hmtx[op_g][0], forced_target_width=976.0, extra_weight_boost=25.0
             )
 
     if "bar" in hmtx:

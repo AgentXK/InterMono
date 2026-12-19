@@ -34,7 +34,7 @@ from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTFont, newTable
 
 from arrows import ARROWS
-from box_drawing import (POWERLINE_CPS, SEPARATOR_WIDTH, SOLID_SEPARATORS,
+from box_drawing import (POWERLINE_CPS, SEPARATOR_EDGE, SEPARATOR_EXTENTS, SEPARATOR_WIDTH,
                          generate_box_and_block_glyphs, generate_powerline_glyphs,
                          parse_box_drawing_arms)
 from coding_glyphs import (
@@ -56,6 +56,7 @@ from coding_glyphs import (
     build_dejavu_inter_at,
     build_dotted_zero,
     build_enlarged_punctuation_and_operators,
+    build_hooked_F,
     build_small_forms,
     match_dotted_forms,
 )
@@ -67,11 +68,14 @@ from engine import (
     record_to_skia_path,
     skia_bounds_unsheared,
 )
+from hinting import hint_cff, hint_truetype, validate_hints, validate_rendered_hints
 from optics import (AXIS_SYMBOLS, CIRCLED_OPERATORS, ENCLOSING_MARKS, build_compact_signs,
                     center_symbols, fit_extreme_marks, fit_high_accents, fit_italic, fit_side_accents,
                     make_combining_marks, make_symbols, match_accented_bases,
                     remove_collapsed_contours, repair_mark_anchors)
-from repertoire import REPERTOIRE, RESTORED, SCRIPT_LETTERS, restrict_repertoire, validate_repertoire
+from repertoire import (ADDITIONS, BRAILLE, EXTRA_ARROWS, MATH_SIGNS, REPERTOIRE, RESTORED,
+                        SCRIPT_LETTERS, STATUS_SIGNS, restrict_repertoire, validate_repertoire)
+from technical import additional_glyphs
 from metrics import (
     ASCENDER,
     CAP_HEIGHT,
@@ -91,8 +95,8 @@ from metrics import (
     StyleSpec,
 )
 
-VERSION = "1.218"
-RELEASE_VERSION = "1.2.18"
+VERSION = "1.222"
+RELEASE_VERSION = "1.2.22"
 VERSION_STR = f"Version {VERSION}; Inter Mono v{RELEASE_VERSION} (based on Inter v4.1)"
 OFL_COPYRIGHT = (
     "Copyright (c) 2016-2024 The Inter Project Authors (https://github.com/rsms/inter). "
@@ -152,7 +156,7 @@ UPRIGHT_SINGLE_CPS: set[int] = UPRIGHT_ASCII_CPS | {
 def is_upright_symbol_codepoint(cp: int) -> bool:
     """Returns True if `cp` should remain upright (unslanted) in Italic / Bold Italic,
     following DejaVu Sans Mono Oblique conventions."""
-    if cp in UPRIGHT_SINGLE_CPS:
+    if cp in UPRIGHT_SINGLE_CPS or cp in ADDITIONS:
         return True
     # Arrows, Math Operators, Misc Technical, Control Pictures, OCR,
     # Enclosed Alphanumerics, Box Drawing, Block Elements, Geometric Shapes,
@@ -392,7 +396,7 @@ def _export_otf_from_paths(
     otf["CFF "] = cff_table
 
     out_otf_path.parent.mkdir(parents=True, exist_ok=True)
-    otf.save(str(out_otf_path))
+    hint_cff(otf, out_otf_path)
 
 
 def compile_style(
@@ -441,6 +445,13 @@ def compile_style(
     records["zero"] = build_dotted_zero(engine, orig_hmtx["zero"][0])
     records["one"] = build_coding_one(engine)
     records["I"] = build_coding_capital_I(engine)
+    records[cmap[ord("Ƒ")]] = build_hooked_F(engine)
+    # Keep both bowls of the Latin open e clear, using its own Inter
+    # drawing and anchors independently of the Greek epsilon.
+    open_e = cmap[ord("ɛ")]
+    records[open_e] = engine.transform_general_glyph(
+        open_e, orig_hmtx[open_e][0], forced_target_width=1000 if style.is_bold else 916,
+    )
 
     # Wider `i`, `l`, `j`
     i_recs = build_coding_i_and_dotlessi(engine)
@@ -478,7 +489,8 @@ def compile_style(
         records["k"] = engine.transform_general_glyph("k", orig_hmtx["k"][0], x_bias=18.0)
     records["m"] = engine.transform_general_glyph(
         "m", orig_hmtx["m"][0], forced_target_width=1108 if style.is_bold else 1080,
-        density_exponent=0.39 if style.is_bold else 0.25,
+        density_exponent=0.45 if style.is_bold else 0.33,
+        extra_weight_boost=-36 if style.is_bold else 0,
     )
     # Preserve cap and x-height. Give tightly packed letters a little more
     # room horizontally and reduce excess weight inside the counters.
@@ -496,7 +508,7 @@ def compile_style(
         )
     # Open up tight counters and long diagonals without globally widening
     # text. Compensate the stem weight in Inter's variable source first.
-    for ch, target in (("&", 1100), ("√", 1112), ("¥", 1056), ("™", 1088),
+    for ch, target in (("&", 1124), ("√", 1112), ("¥", 1056), ("™", 1088),
                        ("‾", 1104), ("ϕ", 1084), ("ф", 1084)):
         name = cmap[ord(ch)]
         # Leave space for the top-right diagonal in runs such as ¥¥¥.
@@ -505,7 +517,8 @@ def compile_style(
             width = 1020
         records[name] = engine.transform_general_glyph(
             name, orig_hmtx[name][0], forced_target_width=width,
-            x_bias={"&": 18, "¥": -92}.get(ch, 0) if style.is_italic else 0,
+            x_bias={"&": 28, "¥": -92}.get(ch, 0) if style.is_italic else 0,
+            extra_weight_boost=(-56 if style.is_bold else -8) if ch == "&" else 0,
         )
     records[cmap[0x20A9]] = build_won(engine)
     for ch in "₱₽₪€₹₮₺":
@@ -639,8 +652,8 @@ def compile_style(
 
     # 4. Append upright terminal characters. Inter uses these seven PUA slots
     # for private drawings. Replace those mappings before subsetting.
-    box_glyphs = generate_box_and_block_glyphs(style.is_bold)
-    box_glyphs.update(generate_powerline_glyphs(style.is_bold))
+    extra = generate_box_and_block_glyphs(style.is_bold)
+    extra.update(generate_powerline_glyphs(style.is_bold))
     existing_set = set(glyph_order)
     cmap_updates: dict[int, str] = {}
     # Inter shares the letter Δ with the mathematical increment ∆. Give
@@ -649,7 +662,8 @@ def compile_style(
     glyph_order.append("uni2206")
     cmap_updates[0x2206] = "uni2206"
     skia_paths["uni2206"] = (upright_partner_paths if style.is_italic else skia_paths)[cmap[0x0394]]
-    for cp, (bg_name, bg_path) in sorted(box_glyphs.items()):
+    extra.update(additional_glyphs(engine, skia_paths, cmap, upright_partner_paths))
+    for cp, (bg_name, bg_path) in sorted(extra.items()):
         if bg_name not in existing_set:
             glyph_order.append(bg_name)
             existing_set.add(bg_name)
@@ -727,6 +741,7 @@ def compile_style(
     _sanitize_and_update_gpos(out_tt, records, style.shear)
     restrict_repertoire(out_tt)
     repair_mark_anchors(out_tt, style.shear)
+    hint_truetype(out_tt)
 
     dist_dir = root_dir / "dist"
     ttf_path = dist_dir / "ttf" / f"{style.ps_name}.ttf"
@@ -746,7 +761,7 @@ def compile_style(
     woff_tt.save(str(woff2_path))
 
     dt = time.time() - t0
-    up_info = f", upright_symbols={upright_inherited_count + len(box_glyphs)}" if style.is_italic else ""
+    up_info = f", upright_symbols={upright_inherited_count + len(extra)}" if style.is_italic else ""
     print(
         f"[OK] Compiled {style.full_name:22s} in {dt:5.1f}s -> "
         f"TTF ({ttf_path.stat().st_size // 1024} KB), "
@@ -759,6 +774,14 @@ def compile_style(
 def _validate_coding_glyphs(font: TTFont, style: StyleSpec, path: Path) -> None:
     """Check the exported outlines, since equal advances alone don't test ink width."""
     glyphs = font.getGlyphSet()
+    zero = record_to_skia_path(draw_glyph_recording(glyphs, "zero"))
+    upright = zero.transform(1, 0, -style.shear, 1)
+    _, counter, dot = sorted(upright.contours, key=lambda p: p.area, reverse=True)
+    left, bottom, right, top = dot.bounds
+    gaps = left - counter.bounds[0], counter.bounds[2] - right
+    assert min(gaps) >= (130 if style.is_bold else 180) and abs(gaps[0] - gaps[1]) <= 2, (path, gaps)
+    assert top - bottom >= 208 and abs(top + bottom - CAP_HEIGHT) <= 2, (path, dot.bounds)
+
     for name in "ij":
         shape = record_to_skia_path(draw_glyph_recording(glyphs, name))
         body, dot = sorted(shape.contours, key=lambda p: p.bounds[1])
@@ -852,7 +875,7 @@ def _validate_coding_glyphs(font: TTFont, style: StyleSpec, path: Path) -> None:
         if cp == 0x2502 or cp >= 0xE0B0:
             assert (y0, y1) == (DESCENDER, ASCENDER)
         if cp >= 0xE0B0:
-            assert (x0, x1) == (0, SEPARATOR_WIDTH if cp in SOLID_SEPARATORS else CELL_WIDTH)
+            assert (x0, x1) == (0, SEPARATOR_EXTENTS.get(cp, CELL_WIDTH))
 
 
 def _validate_small_forms(font: TTFont, style: StyleSpec, path: Path) -> None:
@@ -959,7 +982,7 @@ def _validate_optics(font: TTFont, path: Path) -> None:
     for cp, name in cmap.items():
         if unicodedata.category(chr(cp)).startswith("M"):
             assert font["hmtx"][name][0] == 0, f"{path}: spacing mark {name}"
-    solid_names = {cmap[cp] for cp in SOLID_SEPARATORS}
+    solid_widths = {cmap[cp]: width for cp, width in SEPARATOR_EXTENTS.items()}
     for name, (width, _) in font["hmtx"].metrics.items():
         if width:
             shape = record_to_skia_path(draw_glyph_recording(gs, name))
@@ -967,7 +990,7 @@ def _validate_optics(font: TTFont, path: Path) -> None:
                 continue
             assert _outer_clockwise(shape) == ("glyf" in font), (path, name, "winding")
             l, b, r, t = shape.bounds
-            limit = SEPARATOR_WIDTH if name in solid_names else CELL_WIDTH
+            limit = solid_widths.get(name, CELL_WIDTH)
             assert 0 <= l < r <= limit and DESCENDER <= b < t <= ASCENDER, (
                 path, name, shape.bounds
             )
@@ -983,6 +1006,11 @@ def _validate_optics(font: TTFont, path: Path) -> None:
     # Verify the actual arms, not only the outer bounds of the plus.
     arm = sorted({p[1] for _, pts in outlines("+") for p in pts if p})[1:-1]
     assert tuple(arm) == bounds("-")[1::2] == bounds("−")[1::2], path
+    # A common edge inset gives ==, =>, <= and >= the same ink gap.
+    l, r = bounds("=")[::2]
+    assert l == CELL_WIDTH - r and 120 <= l <= 132, (path, l, r)
+    assert bounds("<")[::2] == bounds(">")[::2] == (l, r), path
+    assert 0 < r - bounds("-")[2] <= 32, path
     for ch in "JĴ":
         bar = [p[0] for _, pts in outlines(ch) for p in pts if p and p[1] == CAP_HEIGHT]
         assert len(bar) == 2 and 490 <= max(bar)-min(bar) <= 680, f"{path}: {ch} bar"
@@ -991,7 +1019,7 @@ def _validate_optics(font: TTFont, path: Path) -> None:
         assert abs((lo + hi)/2 - OPERATOR_CENTER_Y) < 2, f"{path}: operator {ch}"
     # Positive bearings keep these signs apart even beside a full block or another
     # weight, without relying on kerning or contextual alternatives.
-    spaced = ARROWS + "%&¥ϕф‖‾™√∫⌦⌫■□▢▲△▶▷►▻▼▽◀◁◄◅◆◇○●★☆⚠"
+    spaced = ARROWS + "Ww#@%&¥ϕф‖‾™√∫⌦⌫■□▢▲△▶▷►▻▼▽◀◁◄◅◆◇○●★☆⚠"
     if not font["head"].macStyle & 2:
         spaced += "ЖжӜӝ"
     for ch in spaced:
@@ -1050,6 +1078,53 @@ def _validate_optics(font: TTFont, path: Path) -> None:
         assert len(list(record_to_skia_path(outlines(ch)).contours)) == count, (path, ch)
 
 
+def _validate_technical(font: TTFont, path: Path) -> None:
+    """Check the new signs and decode each exported Braille pattern from its ink."""
+    cmap, gs = font.getBestCmap(), font.getGlyphSet()
+    assert len({cmap[cp] for cp in ADDITIONS}) == len(ADDITIONS)
+    for cp in ADDITIONS:
+        assert font["hmtx"][cmap[cp]][0] == CELL_WIDTH, (path, cp)
+
+    def outline(ch):
+        return record_to_skia_path(draw_glyph_recording(gs, cmap[ord(ch)]))
+
+    for ch in STATUS_SIGNS + MATH_SIGNS + EXTRA_ARROWS:
+        shape = outline(ch)
+        l, b, r, t = shape.bounds
+        axis = X_HEIGHT / 2 if ch == "◌" else OPERATOR_CENTER_Y
+        assert min(l, CELL_WIDTH-r) >= 36 and abs((b+t)/2 - axis) <= 1, (path, ch)
+        if ch in EXTRA_ARROWS:
+            assert abs(l+r-CELL_WIDTH) <= 1, (path, ch)
+        if ch in "⌈⌉⌊⌋⟨⟩":
+            assert (b, t) == outline("[").bounds[1::2], (path, ch)
+    for chars, count in (("☐∝▹◃⊆⊇≪≫⇄⇆", 2), ("☑☒◉∉≡≅⋯⋮⋰⋱⇠⇡⇢⇣\uFFFD", 3),
+                         ("◎", 4), ("◌", 10)):
+        for ch in chars:
+            assert len(list(outline(ch).contours)) == count, (path, ch)
+    for light, heavy in (("✓", "✔"), ("✗", "✘"), ("✕", "✖")):
+        assert outline(light).area < outline(heavy).area, (path, light, heavy)
+    assert outline("\uFFFD").points != record_to_skia_path(draw_glyph_recording(gs, ".notdef")).points
+
+    # Read the standard dot numbers from Unicode names independently of
+    # the generator's bit order. Across cell edges the pitch must not change.
+    assert 82 in font["OS/2"].getUnicodeRanges(), path
+    numbers = ("14", "25", "36", "78")
+    for cp in BRAILLE:
+        ch = chr(cp)
+        actual = []
+        for part in outline(ch).contours:
+            l, b, r, t = part.bounds
+            x, y = (l+r)/2, (b+t)/2
+            col = int(x >= HALF_CELL)
+            row = int((ASCENDER-y) * 4 / CELL_HEIGHT)
+            assert abs(x - (col+0.5)*CELL_WIDTH/2) <= 1, (path, cp, x)
+            assert abs(y - (ASCENDER-(row+0.5)*CELL_HEIGHT/4)) <= 1, (path, cp, y)
+            assert 320 <= r-l <= 440 and abs((r-l)-(t-b)) <= 6, (path, cp, part.bounds)
+            actual.append(numbers[row][col])
+        expected = unicodedata.name(ch).partition("-")[2]
+        assert "".join(sorted(actual)) == expected, (path, cp, actual, expected)
+
+
 def _validate_terminal_grid(font: TTFont, path: Path) -> None:
     """Compare actual outline endpoints at the cell edges after export."""
     hhea, os2 = font["hhea"], font["OS/2"]
@@ -1067,8 +1142,13 @@ def _validate_terminal_grid(font: TTFont, path: Path) -> None:
     # Solid Powerline separators must cover a full rounded terminal cell.
     # Check the exported points so a side-bearing shift cannot open a seam.
     right, left = (record_to_skia_path(outline(cp)) for cp in (0xE0B0, 0xE0B2))
-    assert set(right.points) == {(SEPARATOR_WIDTH - x, y) for x, y in left.points}, path
     assert {(0, DESCENDER), (0, ASCENDER)} <= set(right.points), path
+    # Mirror the diagonals exactly. Only the flat right edge extends farther.
+    mirrored = {(SEPARATOR_WIDTH - x, y) for x, y in right.points if (x, y) != (0, DESCENDER)}
+    assert set(left.points) == mirrored | {(SEPARATOR_EDGE, DESCENDER), (SEPARATOR_EDGE, ASCENDER)}, path
+    for size in range(10, 25):
+        scale = size / font["head"].unitsPerEm
+        assert left.bounds[2] * scale >= round(CELL_WIDTH * scale), (path, size)
     tip_x, tip_y = max(right.points)
     scale = 13 / font["head"].unitsPerEm
     assert abs(tip_x * scale - round(CELL_WIDTH * scale)) < 0.01, path
@@ -1125,7 +1205,7 @@ def _mark_pairs() -> list[str]:
     # and Cyrillic alphabets. Accented bases would be stacked-mark tests.
     bases = [c for c in chars if unicodedata.category(c) in {"Lu", "Ll", "Lt", "Nd"}
              and len(unicodedata.normalize("NFD", c)) == 1]
-    return [c + mark for c in bases for mark in marks]
+    return [c + mark for c in bases + ["◌"] for mark in marks]
 
 
 def _validate_coretext(files: list[Path]) -> None:
@@ -1197,6 +1277,7 @@ def _validate_rendering(font: TTFont, path: Path) -> None:
         data = path.read_bytes()
 
     _validate_shaping(font, path, data)
+    validate_rendered_hints(font, path, data)
     vertical = "╭│╰ ╮│╯ ┌│└ ┐│┘ ┏┃┗ ┓┃┛ ╔║╚ ╗║╝ ╦║╩ ┬│┴ ┳┃┻ ┼│┼ ╬║╬ ╋┃╋ ███ │││ ┃┃┃ ║║║".split()
     horizontal = "╭─╮ ╰─╯ ┌─┐ └─┘ ┏━┓ ┗━┛ ╔═╗ ╚═╝ ╠═╣ ├─┤ ┣━┫ ┼─┼ ╬═╬ ╋━╋ ███ ─── ━━━ ═══".split()
     for size in range(10, 33):
@@ -1233,9 +1314,11 @@ def validate_compiled_fonts(outputs: list[tuple[StyleSpec, dict[str, Path]]]) ->
             assert f["OS/2"].xAvgCharWidth == CELL_WIDTH
             assert f["hhea"].advanceWidthMax == CELL_WIDTH
             validate_repertoire(f)
+            validate_hints(f, p)
             _validate_coding_glyphs(f, style, p)
             _validate_small_forms(f, style, p)
             _validate_optics(f, p)
+            _validate_technical(f, p)
             _validate_terminal_grid(f, p)
             _validate_rendering(f, p)
 
@@ -1266,6 +1349,7 @@ def validate_compiled_fonts(outputs: list[tuple[StyleSpec, dict[str, Path]]]) ->
                     assert "spacing=100" in line
 
     print(f"  [PASS] All styles and formats: exactly {len(REPERTOIRE)} Unicode code points.")
+    print("  [PASS] FreeType: TrueType and CFF hints, 8–32 ppem advances and 10–32 ppem dot gaps.")
     if shutil.which("hb-shape"):
         print("  [PASS] HarfBuzz: single combining marks on plain letters and digits, all formats.")
     _validate_coretext([paths[fmt] for _, paths in outputs for fmt in ("ttf", "otf")])

@@ -51,7 +51,7 @@
     <label><input type="checkbox" onchange="editor.style.fontWeight=this.checked?'700':'400'">粗体</label>
     <label><input type="checkbox" onchange="editor.style.fontStyle=this.checked?'italic':'normal'">斜体</label>
   </div>
-  <textarea id="editor" rows="23" wrap="off" aria-label="输入文字试排" spellcheck="false" autocorrect="off" autocapitalize="off">$ python3 src/ferry_times.py
+  <textarea id="editor" rows="26" wrap="off" aria-label="输入文字试排" spellcheck="false" autocorrect="off" autocapitalize="off">$ python3 src/ferry_times.py
 ╭───────┬───────┬─────────────╮
 │ Time  │ Jetty │ Destination │
 ├───────┼───────┼─────────────┤
@@ -68,12 +68,15 @@ def departure(time, jetty, port):
 The quick brown fox jumps over the lazy dog.
 ABCDEFGHIJKLMNOPQRSTUVWXYZ
 abcdefghijklmnopqrstuvwxyz
-0123456789   0O  1Il|  ij  rn m  vv w  fi fl ft
+0123456789   0O  1Il|  ij  rn m  vv w  fi fl ft  Ɛɛ Ƒƒ
 
 () [] {} &lt;&gt;   != == &lt;= &gt;=   ++ -- += -=   -&gt; =&gt; ::
 25%  12‰  3‱   ½  ⅔  ¾   x² + y²   H₂O   25°C
-[████████░░] 80%   ▁▂▃▄▅▆▇█   ← ↑ → ↓ ↔</textarea>
-  <small>1,099 个 Unicode 码位 · 默认行高 1.296875 em · UPM 2048 · Advance 1232 · Regular 400 · Bold 700 · Italic −9.4°</small>
+[████████░░] 80%   ▁▂▃▄▅▆▇█   ← ↑ → ↓ ↔
+❯ main ⇣1⇡2   ✔ build   ✘ test   ☐ ☑ ☒
+⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏   ⣀⣤⣶⣿⣿⣶⣤⣀
+∀x ∈ A ∩ B   A ⊆ B   x ↦ ⌊x⌋   ⟨u, v⟩   a ≪ b</textarea>
+  <small>1,422 个 Unicode 码位 · 默认行高 1.296875 em · UPM 2048 · Advance 1232 · Regular 400 · Bold 700 · Italic −9.4°</small>
   <script>
     const editor = document.getElementById('editor');
     const sizeValue = document.getElementById('sizeValue');

@@ -81,6 +81,39 @@ def _hook(width):
     return _join(path, _head(half, 370, width).transform(-1, 0, 0, 1))
 
 
+def extra_arrows(bold: bool) -> dict[str, pathops.Path]:
+    """Prompt and math arrows in the same stroke families as the Inter arrows."""
+    out = {}
+    w, rail = (194, 154) if bold else (140, 116)
+    # Two detached dashes and a short shaft. Preserve the gaps even in Bold.
+    dash_w = 166 if bold else 128
+    for ch, opposite, x, h, gap in (("⇢", "⇠", 576, 406, 120), ("⇡", "⇣", 650, 466, 136)):
+        dash = round((2*x - 2*gap - dash_w*sqrt(2)) / 3)
+        pitch = dash + gap
+        r = dash_w / 2
+        shape = _join(_head(x, h, dash_w), _bar(-x, -r, -x+dash, r),
+                      _bar(pitch-x, -r, pitch-x+dash, r), _bar(2*pitch-x, -r, x-r, r))
+        if ch == "⇡":
+            shape = shape.transform(0, 1, -1, 0)
+        out[ch] = shape
+        out[opposite] = shape.transform(-1, 0, 0, -1)
+
+    out["⇑"] = _straight(1300, 1024, rail, double=True).transform(0, 1, -1, 0)
+    out["⇓"] = out["⇑"].transform(1, 0, 0, -1)
+    out["⇕"] = _straight(1440, 928, rail, both=True, double=True).transform(0, 1, -1, 0)
+    # A long descent and short return distinguish U+21B2 from U+21B5.
+    h = 350 if bold else 314
+    out["↲"] = _join(_polygon((-502, 0), (-122, h), (-122, -h)),
+                     _bar(-154, -w/2, 502, w/2), _bar(502-w, 0, 502, 1070))
+    out["↦"] = _join(_straight(1136, 850, w), _bar(-568, -441, -568+w, 441))
+    out["↤"] = out["↦"].transform(-1, 0, 0, 1)
+    # U+21C4 has the right-pointing arrow on top.
+    upper = _straight(1136, 584, rail).transform(translateY=328)
+    out["⇄"] = _join(upper, upper.transform(-1, 0, 0, -1))
+    out["⇆"] = out["⇄"].transform(-1, 0, 0, 1)
+    return out
+
+
 def make_arrows(bold: bool, cmap: dict[int, str]) -> dict[str, BaseTransformRecord]:
     """Build related forms by reflection or rotation, never by stretching."""
     drawings = {}
