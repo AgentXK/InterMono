@@ -96,8 +96,8 @@ from metrics import (
     StyleSpec,
 )
 
-VERSION = "1.223"
-RELEASE_VERSION = "1.2.23"
+VERSION = "1.224"
+RELEASE_VERSION = "1.2.24"
 VERSION_STR = f"Version {VERSION}; Inter Mono v{RELEASE_VERSION} (based on Inter v4.1)"
 OFL_COPYRIGHT = (
     "Copyright (c) 2016-2024 The Inter Project Authors (https://github.com/rsms/inter). "
@@ -787,7 +787,11 @@ def _validate_coding_glyphs(font: TTFont, style: StyleSpec, path: Path) -> None:
     assert min(gaps) >= (130 if style.is_bold else 180) and abs(gaps[0] - gaps[1]) <= 2, (path, gaps)
     assert top - bottom >= 208 and abs(top + bottom - CAP_HEIGHT) <= 2, (path, dot.bounds)
 
-    for name in "ij":
+    if style.is_italic:
+        dot_insets = {"i": 9, "j": 18} if style.is_bold else {"i": 13, "j": 26}
+    else:
+        dot_insets = dict.fromkeys("ij", 12 if style.is_bold else 20)
+    for name, target in dot_insets.items():
         shape = record_to_skia_path(draw_glyph_recording(glyphs, name))
         body, dot = sorted(shape.contours, key=lambda p: p.bounds[1])
         left, bottom, right, _ = skia_bounds_unsheared(dot, style.shear)
@@ -795,7 +799,6 @@ def _validate_coding_glyphs(font: TTFont, style: StyleSpec, path: Path) -> None:
         stem_l = sorted(x - style.shear*y for x, y in body.points
                         if y == X_HEIGHT - (234 if style.is_bold else 164))[1]
         inset = (stem_l + stem_r - left - right) / 2
-        target = (12 if style.is_bold else 20) + (6 if style.is_italic else 0)
         assert abs(inset - target) < 2 and bottom - X_HEIGHT >= 130, (path, name, inset)
     for name in "frt":
         rec = draw_glyph_recording(glyphs, name)

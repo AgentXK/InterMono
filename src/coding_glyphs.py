@@ -368,13 +368,17 @@ def add_capital_j_bar(rec: BaseTransformRecord, engine: MonospaceEngine) -> Base
     return BaseTransformRecord(rec.fn, pathops.simplify(joined, fix_winding=True))
 
 
-def _tittle(engine: MonospaceEngine, contour: list, stem_center: float) -> pathops.Path:
+def _tittle(engine: MonospaceEngine, contour: list, stem_center: float, *, letter: str) -> pathops.Path:
     """Balance the dot over the left-facing flag shared by i and j."""
     # The round dot projects beyond the right edge of the stem. Leave a
     # small overhang, with less compensation on the wider Bold stem. The
     # slant adds another ~50 units from the top of the flag to the dot.
     scale = 1.08 if engine.style.is_bold else 1.12
     inset = (12 if engine.style.is_bold else 20) + (6 if engine.style.is_italic else 0)
+    if engine.style.is_italic and letter == "i":
+        # The short stem and right-facing foot make i look more upright than j.
+        # Keep the dot halfway between the original inset and the slant axis.
+        inset //= 2
     return _scale_contour_unsheared(contour, engine.shear, scale, scale, stem_center - inset)
 
 
@@ -480,7 +484,7 @@ def build_coding_i_and_dotlessi(engine: MonospaceEngine) -> dict[str, BaseTransf
         di = pathops.op(di, bot_foot, pathops.PathOp.UNION)
         dotless_clean = pathops.simplify(di, fix_winding=True)
 
-    dot_path = _tittle(engine, dot_contours[0], new_stem_cx)
+    dot_path = _tittle(engine, dot_contours[0], new_stem_cx, letter="i")
     i_full = pathops.op(dotless_clean, dot_path, pathops.PathOp.UNION)
     i_clean = pathops.simplify(i_full, fix_winding=True)
 
@@ -705,7 +709,7 @@ def build_coding_j_and_dotlessj(engine: MonospaceEngine) -> dict[str, BaseTransf
 
     dj_clean = pathops.simplify(dj, fix_winding=True)
 
-    dot_path = _tittle(engine, dot_c, new_stem_cx)
+    dot_path = _tittle(engine, dot_c, new_stem_cx, letter="j")
     j_full = pathops.op(dj_clean, dot_path, pathops.PathOp.UNION)
     j_clean = pathops.simplify(j_full, fix_winding=True)
 
