@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 from typing import Callable
+import unicodedata
 
 import pathops
 from fontTools.pens.recordingPen import DecomposingRecordingPen, RecordingPen
@@ -13,6 +14,7 @@ from metrics import (
     CELL_WIDTH,
     HALF_CELL,
     ITALIC_PIVOT_Y,
+    MIN_SIDE_BEARING,
     StemWeightModel,
     StyleSpec,
 )
@@ -104,6 +106,22 @@ class MonospaceEngine:
         self.stem_model = StemWeightModel(var_tt, shear=self.shear)
         self._gset_cache: dict[float, object] = {}
         self.gs_base = self.get_var_gset(style.base_weight)
+        cmap = static_tt.getBestCmap()
+        self.plain_letters = {
+            name for cp, name in cmap.items()
+            if unicodedata.category(chr(cp)) in {"Lu", "Ll", "Lt"}
+            and len(unicodedata.normalize("NFD", chr(cp))) == 1
+        }
+        # Open sides need less white outside the ink. Keep related shapes
+        # in different scripts on the same optical axis, even in Bold.
+        self.optical_centers = {
+            cmap[ord(ch)]: offset for letters, offset in (
+                ("LĿ", 54 if style.is_bold else 64), ("Ł", 36),
+                ("ΓГҐ", 46), ("F", 40), ("EΕЕ", 30),
+                ("JЈ", -44), ("CСcс", 18), ("Ɛɛε", 22),
+                ("3Зз", -24), ("¿", 10),
+            ) for ch in letters
+        }
 
     def get_var_gset(self, wght: float):
         key = round(wght * 2.0) / 2.0
@@ -149,9 +167,17 @@ class MonospaceEngine:
         else:
             sx = 1.0
 
-        # Determine target unsheared center preserving optical sidebearing asymmetry on untouched glyphs
+        # Restore some of Inter's sidebearing difference after condensing a
+        # letter. Measure it at the same slant pivot as the finished glyph.
         cx_cell_u = self.target_center_unsheared() + x_bias
-        if abs(sx - 1.0) < 1e-3 and orig_adv > 0 and not self.style.is_italic and abs(x_bias) < 1e-3:
+        if not x_bias and gname in self.optical_centers:
+            cx_target_u = cx_cell_u + self.optical_centers[gname]
+        elif not x_bias and gname in self.plain_letters and orig_adv:
+            original = cx0 + self.shear * ITALIC_PIVOT_Y - orig_adv / 2
+            bias = 0.75 * min(sx, 1) * original
+            room = max(0, min(44, HALF_CELL - MIN_SIDE_BEARING - ink_w0 * sx / 2))
+            cx_target_u = cx_cell_u + max(-room, min(room, round(bias)))
+        elif abs(sx - 1.0) < 1e-3 and orig_adv > 0 and not self.style.is_italic and abs(x_bias) < 1e-3:
             # Preserve Rasmus Andersson's optical lsb/rsb balance by centering the advance box
             shift = 0.5 * (CELL_WIDTH - orig_adv)
             cand_xmin = xmin0 + shift

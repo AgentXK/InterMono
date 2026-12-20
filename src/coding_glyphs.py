@@ -25,8 +25,8 @@ from engine import (
     skia_bounds_unsheared,
 )
 from metrics import (CAP_HEIGHT, CELL_WIDTH, DELIMITER_HALF_HEIGHT, HALF_CELL,
-                     OPERATOR_CENTER_Y, X_HEIGHT)
-from repertoire import SCRIPT_LETTERS
+                     ITALIC_PIVOT_Y, MIN_SIDE_BEARING, OPERATOR_CENTER_Y, X_HEIGHT)
+from repertoire import RESTORED, SCRIPT_LETTERS
 
 
 def _rect_unsheared(x0: float, y0: float, x1: float, y1: float, shear: float) -> pathops.Path:
@@ -268,6 +268,21 @@ def build_small_forms(engine: MonospaceEngine, records: dict[str, BaseTransformR
         name = cmap[ord(ch)]
         records[name] = _fit_script_letter(records[name], name.split(".")[0], cx, k)
 
+    # Centre each small alphabet at its own height. Tilting about the main
+    # x-height would push exponents right and indices left of their operators.
+    if k:
+        for role, chars in (
+            ("sups", RESTORED["Superscript letters"] + "⁰¹²³⁴⁵⁶⁷⁸⁹⁽⁾"),
+            ("subs", RESTORED["Subscript letters"] + "₀₁₂₃₄₅₆₇₈₉₍₎"),
+        ):
+            base = baselines[role]
+            dx = k * (ITALIC_PIVOT_Y - (base + CAP_HEIGHT * sy / 2))
+            for ch in chars:
+                name = cmap[ord(ch)]
+                rec = records[name]
+                records[name] = BaseTransformRecord(lambda x, f=rec.fn, d=dx: f(x)+d,
+                                                     rec.path.transform(translateX=dx))
+
     # Keep numerator and denominator at opposite corners. Shortening the
     # figures leaves room for full bowls and a common slash in every fraction.
     fraction_digits = dict(figures)
@@ -377,9 +392,61 @@ def match_dotted_forms(records: dict[str, BaseTransformRecord]) -> None:
             records[form] = BaseTransformRecord(rec.fn, shape)
 
 
+def _round_foot_stem(engine: MonospaceEngine, height: int) -> tuple[pathops.Path, float, float]:
+    """Draw l and the italic i from the same stem, quarter turn and terminal."""
+    bold = engine.style.is_bold
+    shear = engine.shear
+    cx_u = engine.target_center_unsheared()
+    # Use l's unrounded stem width for both letters so the curve control
+    # points still coincide after conversion to TrueType and CFF.
+    left, _, right, _ = rec_bounds_unsheared(draw_glyph_recording(engine.gs_base, "l"), shear)
+    stem_w = right - left
+    bar_h = 234.0 if bold else 164.0
+
+    new_stem_cx = cx_u - (64.0 if not bold else 58.0)
+    sl = new_stem_cx - 0.5 * stem_w
+    sr = new_stem_cx + 0.5 * stem_w
+
+    hook_l = cx_u - (468.0 if bold else 432.0)
+    foot_r = cx_u + (472.0 if bold else 434.0)
+
+    r_in = 148.0 if not bold else 118.0
+    r_out_x = r_in + stem_w
+    r_out_y = r_in + bar_h
+    y_turn = r_out_y  # concentric center at (sr + r_in, bar_h + r_in) == (sl + r_out_x, r_out_y)
+    x_turn = sr + r_in
+    k_bez = 0.55228475
+
+    def _pt(xu: float, y: float) -> tuple[float, float]:
+        return (xu + shear * y, y)
+
+    body = pathops.Path()
+    pen = body.getPen()
+    pen.moveTo(_pt(hook_l, height))
+    pen.lineTo(_pt(sr, height))
+    pen.lineTo(_pt(sr, y_turn))
+    pen.curveTo(
+        _pt(sr, bar_h + r_in * (1.0 - k_bez)),
+        _pt(sr + r_in * (1.0 - k_bez), bar_h),
+        _pt(x_turn, bar_h),
+    )
+    pen.lineTo(_pt(foot_r, bar_h))
+    pen.lineTo(_pt(foot_r, 0.0))
+    pen.lineTo(_pt(x_turn, 0.0))
+    pen.curveTo(
+        _pt(sl + r_out_x * (1.0 - k_bez), 0.0),
+        _pt(sl, r_out_y * (1.0 - k_bez)),
+        _pt(sl, y_turn),
+    )
+    pen.lineTo(_pt(sl, height - bar_h))
+    pen.lineTo(_pt(hook_l, height - bar_h))
+    pen.closePath()
+
+    return pathops.simplify(body, fix_winding=True), new_stem_cx, (left + right) / 2
+
+
 def build_coding_i_and_dotlessi(engine: MonospaceEngine) -> dict[str, BaseTransformRecord]:
-    """Builds wider DejaVu-proportioned Inter-style `dotlessi` and `i` (~876u Reg, ~944u Bold)
-    with generous top-left horizontal bar and full-width bottom horizontal foot."""
+    """Give i and dotless i a full foot upright and the curved l terminal in italics."""
     bold = engine.style.is_bold
     shear = engine.shear
     cx_u = engine.target_center_unsheared()
@@ -392,24 +459,26 @@ def build_coding_i_and_dotlessi(engine: MonospaceEngine) -> dict[str, BaseTransf
     sb = rec_bounds_unsheared(stem_contours[0], shear)
     assert sb is not None
     orig_stem_cx = 0.5 * (sb[0] + sb[2])
-    stem_w = sb[2] - sb[0]  # 180 Regular, 300 Bold
+    if engine.style.is_italic:
+        dotless_clean, new_stem_cx, _ = _round_foot_stem(engine, X_HEIGHT)
+    else:
+        stem_w = sb[2] - sb[0]
+        new_stem_cx = cx_u + (20.0 if not bold else 24.0)
+        bar_h = 234.0 if bold else 164.0
 
-    new_stem_cx = cx_u + (20.0 if not bold else 24.0)
-    bar_h = 234.0 if bold else 164.0
+        stem_left = new_stem_cx - 0.5 * stem_w
+        stem_right = new_stem_cx + 0.5 * stem_w
+        hook_left = cx_u - (398.0 if bold else 368.0)
+        foot_left = cx_u - (466.0 if bold else 436.0)
+        foot_right = cx_u + (478.0 if bold else 442.0)
 
-    stem_left = new_stem_cx - 0.5 * stem_w
-    stem_right = new_stem_cx + 0.5 * stem_w
-    hook_left = cx_u - (398.0 if bold else 368.0)
-    foot_left = cx_u - (466.0 if bold else 436.0)
-    foot_right = cx_u + (478.0 if bold else 442.0)
+        stem_rect = _rect_unsheared(stem_left, 0.0, stem_right, float(X_HEIGHT), shear)
+        top_hook = _rect_unsheared(hook_left, float(X_HEIGHT) - bar_h, stem_right, float(X_HEIGHT), shear)
+        bot_foot = _rect_unsheared(foot_left, 0.0, foot_right, bar_h, shear)
 
-    stem_rect = _rect_unsheared(stem_left, 0.0, stem_right, float(X_HEIGHT), shear)
-    top_hook = _rect_unsheared(hook_left, float(X_HEIGHT) - bar_h, stem_right, float(X_HEIGHT), shear)
-    bot_foot = _rect_unsheared(foot_left, 0.0, foot_right, bar_h, shear)
-
-    di = pathops.op(stem_rect, top_hook, pathops.PathOp.UNION)
-    di = pathops.op(di, bot_foot, pathops.PathOp.UNION)
-    dotless_clean = pathops.simplify(di, fix_winding=True)
+        di = pathops.op(stem_rect, top_hook, pathops.PathOp.UNION)
+        di = pathops.op(di, bot_foot, pathops.PathOp.UNION)
+        dotless_clean = pathops.simplify(di, fix_winding=True)
 
     dot_path = _tittle(engine, dot_contours[0], new_stem_cx)
     i_full = pathops.op(dotless_clean, dot_path, pathops.PathOp.UNION)
@@ -425,8 +494,12 @@ def build_coding_i_and_dotlessi(engine: MonospaceEngine) -> dict[str, BaseTransf
 
 def build_coding_r(engine: MonospaceEngine) -> BaseTransformRecord:
     """SF Mono-inspired proportions redrawn for the Inter Mono stem and slant."""
-    bold = engine.style.is_bold
+    bold, italic = engine.style.is_bold, engine.style.is_italic
     dx = engine.target_center_unsheared() - HALF_CELL
+
+    # Without the foot, leave more room at the tip before the next letter.
+    if italic:
+        dx -= 56 if bold else 48
 
     def pt(x: float, y: float) -> tuple[float, float]:
         return x + dx + engine.shear * y, y
@@ -444,9 +517,12 @@ def build_coding_r(engine: MonospaceEngine) -> BaseTransformRecord:
 
     shape = pathops.Path()
     pen = shape.getPen()
-    pen.moveTo(pt(foot_l, 0))
-    pen.lineTo(pt(foot_l, bar_h))
-    pen.lineTo(pt(stem_l, bar_h))
+    if italic:
+        pen.moveTo(pt(stem_l, 0))
+    else:
+        pen.moveTo(pt(foot_l, 0))
+        pen.lineTo(pt(foot_l, bar_h))
+        pen.lineTo(pt(stem_l, bar_h))
     pen.lineTo(pt(stem_l, X_HEIGHT - bar_h))
     pen.lineTo(pt(flag_l, X_HEIGHT - bar_h))
     pen.lineTo(pt(flag_l, X_HEIGHT))
@@ -469,9 +545,12 @@ def build_coding_r(engine: MonospaceEngine) -> BaseTransformRecord:
         pen.lineTo(pt(1116, 926))
         pen.curveTo(pt(1066, 944), pt(1004, 956), pt(946, 956))
         pen.curveTo(pt(718, 956), pt(stem_r, 788), pt(stem_r, 498))
-    pen.lineTo(pt(stem_r, bar_h))
-    pen.lineTo(pt(foot_r, bar_h))
-    pen.lineTo(pt(foot_r, 0))
+    if italic:
+        pen.lineTo(pt(stem_r, 0))
+    else:
+        pen.lineTo(pt(stem_r, bar_h))
+        pen.lineTo(pt(foot_r, bar_h))
+        pen.lineTo(pt(foot_r, 0))
     pen.closePath()
 
     # Keep diacritics and GPOS anchors attached to the redrawn stem.
@@ -534,57 +613,9 @@ def build_coding_l(engine: MonospaceEngine) -> dict[str, BaseTransformRecord]:
     """Builds wider DejaVu-proportioned Inter-style `l` (~864u Reg, ~940u Bold):
     Generous top-left horizontal bar + vertical stem + concentric 90-deg rounded bend
     continuing into a full-thickness flat horizontal right foot, plus matching `lslash` (`ł`)."""
-    bold = engine.style.is_bold
     shear = engine.shear
-    cx_u = engine.target_center_unsheared()
 
-    raw_l_plain = draw_glyph_recording(engine.gs_base, "l")
-    lb_plain = rec_bounds_unsheared(raw_l_plain, shear)
-    assert lb_plain is not None
-    orig_plain_stem_cx = 0.5 * (lb_plain[0] + lb_plain[2])
-    stem_w = lb_plain[2] - lb_plain[0]  # 180 Regular, 300 Bold
-    bar_h = 234.0 if bold else 164.0
-
-    new_stem_cx = cx_u - (64.0 if not bold else 58.0)
-    sl = new_stem_cx - 0.5 * stem_w
-    sr = new_stem_cx + 0.5 * stem_w
-
-    hook_l = cx_u - (468.0 if bold else 432.0)
-    foot_r = cx_u + (472.0 if bold else 434.0)
-
-    r_in = 148.0 if not bold else 118.0
-    r_out_x = r_in + stem_w
-    r_out_y = r_in + bar_h
-    y_turn = r_out_y  # concentric center at (sr + r_in, bar_h + r_in) == (sl + r_out_x, r_out_y)
-    x_turn = sr + r_in
-    k_bez = 0.55228475
-
-    def _pt(xu: float, y: float) -> tuple[float, float]:
-        return (xu + shear * y, y)
-
-    body = pathops.Path()
-    pen = body.getPen()
-    pen.moveTo(_pt(hook_l, float(CAP_HEIGHT)))
-    pen.lineTo(_pt(sr, float(CAP_HEIGHT)))
-    pen.lineTo(_pt(sr, y_turn))
-    pen.curveTo(
-        _pt(sr, bar_h + r_in * (1.0 - k_bez)),
-        _pt(sr + r_in * (1.0 - k_bez), bar_h),
-        _pt(x_turn, bar_h),
-    )
-    pen.lineTo(_pt(foot_r, bar_h))
-    pen.lineTo(_pt(foot_r, 0.0))
-    pen.lineTo(_pt(x_turn, 0.0))
-    pen.curveTo(
-        _pt(sl + r_out_x * (1.0 - k_bez), 0.0),
-        _pt(sl, r_out_y * (1.0 - k_bez)),
-        _pt(sl, y_turn),
-    )
-    pen.lineTo(_pt(sl, float(CAP_HEIGHT) - bar_h))
-    pen.lineTo(_pt(hook_l, float(CAP_HEIGHT) - bar_h))
-    pen.closePath()
-
-    l_clean = pathops.simplify(body, fix_winding=True)
+    l_clean, new_stem_cx, orig_plain_stem_cx = _round_foot_stem(engine, CAP_HEIGHT)
     dx_from_plain = new_stem_cx - orig_plain_stem_cx
     l_rec = BaseTransformRecord(fn=lambda x, _d=dx_from_plain: x + _d, path=l_clean)
     result = {"l": l_rec}
@@ -636,6 +667,8 @@ def build_coding_j_and_dotlessj(engine: MonospaceEngine) -> dict[str, BaseTransf
     tail_l = cx_u - (446.0 if not bold else 474.0)
 
     y_bot = -428.0 if not bold else -436.0
+    # Trim only the italic tail. Moving the whole j would displace the dot.
+    tail_l = max(tail_l, MIN_SIDE_BEARING - shear * y_bot)
     r_in = 144.0 if not bold else 116.0
     r_out_x = r_in + stem_w
     r_out_y = r_in + bar_h
@@ -720,15 +753,21 @@ def build_coding_w(engine: MonospaceEngine, name: str) -> BaseTransformRecord:
     under = peak - ((316 if small else 384) if bold else (222 if small else 270))
     mid = 86 if bold else 72
     outer, foot, valley = (366, 218, 225) if bold else (354, 178, 244)
-    if k and not small:
-        # With a full cap-height slant the left foot projects past the top.
-        outer = 350
+    if k:
+        # At a slant the left foot projects towards the preceding bowl in
+        # pW and the upper stroke meets the shoulder in rw. Bring in the
+        # ends while keeping both diagonal strokes at their original weight.
+        half = 546
+        if not small:
+            outer = 340
     side = [(-half, height), (-half+stem, height), (-valley, turn), (-mid, peak)]
     points = side + [(-x, y) for x, y in reversed(side)]
     points += [(outer, 0), (outer-foot, 0), (0, under), (foot-outer, 0), (-outer, 0)]
 
-    # Centre the full ink span, including any projecting left foot.
+    # Allow for the projecting foot and the heavier left side of italic w.
     center = HALF_CELL - k * height + max(0, outer + k * height - half) / 2
+    if k and small:
+        center += 10
     path = pathops.Path()
     pen = path.getPen()
     for i, (x, y) in enumerate(points):
@@ -757,7 +796,7 @@ def build_won(engine: MonospaceEngine) -> BaseTransformRecord:
     for i, (x, y) in enumerate(points):
         (pen.lineTo if i else pen.moveTo)((center+x+k*y, y))
     pen.closePath()
-    span, thickness = (568 if k else 590), (146 if bold else 116)
+    span, thickness = (536 if k else 564), (146 if bold else 116)
     for cy in (566, 924):
         bar = _rect_unsheared(center-span, cy-thickness/2, center+span, cy+thickness/2, k)
         path = pathops.op(path, bar, pathops.PathOp.UNION)
@@ -829,7 +868,7 @@ def build_dejavu_inter_at(engine: MonospaceEngine, y_offset: float = 0.0) -> Bas
     cx_u = engine.target_center_unsheared()
 
     # Distribute the available space between the outer loop and inner bowl.
-    half_width = 568.0 if bold else 560.0
+    half_width = 552.0 if bold and not shear else 560.0
     x_out_l = cx_u - half_width
     w_out_l = 180.0 if bold else 142.0
     x_in_l = x_out_l + w_out_l
@@ -1000,7 +1039,8 @@ def build_solid_percent(engine: MonospaceEngine, lower_count: int = 1) -> BaseTr
     if lower_count == 1:
         run, stroke, diameter = (722, 212, 480) if bold else (768, 158, 452)
         x0 = HALF_CELL - (run + stroke) / 2
-        top = 304 if bold else 286
+        # Keep the outer dots clear of the next letter's baseline or bowl.
+        top = 324 if bold else 306
         inset, row = 266, (CELL_WIDTH - top,)
     elif lower_count == 2:
         run, stroke, diameter = (656, 198, 330) if bold else (696, 152, 310)
@@ -1211,6 +1251,14 @@ def build_enlarged_punctuation_and_operators(
         path=pathops.simplify(pathops.op(q2_left, q2_right, pathops.PathOp.UNION), fix_winding=True),
     )
 
+    # Let paired quotes lean in towards the quoted text. The original
+    # proportional bearings put both opening and closing quotes on the right.
+    for ch, offset in (("‘", 24), ("’", -24), ("“", 24), ("”", -24)):
+        name = engine.static_tt.getBestCmap()[ord(ch)]
+        out[name] = engine.transform_general_glyph(
+            name, hmtx[name][0], x_bias=offset - shear * 360,
+        )
+
     if "grave" in hmtx:
         grave_raw = draw_glyph_recording(engine.gs_base, "grave")
         out["grave"] = BaseTransformRecord(
@@ -1242,7 +1290,10 @@ def build_enlarged_punctuation_and_operators(
                 lb = rec_bounds_unsheared(lower[0], shear)
                 assert ub is not None and lb is not None
                 orig_dot_cx = 0.5 * (lb[0] + lb[2])
-                dx_g = cx_u - orig_dot_cx
+                # The hook of ? carries more ink to the right of its dot.
+                # Translate both parts together to keep the stem aligned.
+                center = cx_u - (48 if g_ex == "question" else 0)
+                dx_g = center - orig_dot_cx
                 upper_sx = 1.12 if g_ex == "exclam" else 1.04
                 up_path = _scale_contour_unsheared(
                     upper[0],
@@ -1256,7 +1307,7 @@ def build_enlarged_punctuation_and_operators(
                     shear,
                     sx=dot_zoom * 0.96,
                     sy=dot_zoom * 0.96,
-                    target_cx_u=cx_u,
+                    target_cx_u=center,
                     anchor_ymin=-18.0,
                 )
                 out[g_ex] = BaseTransformRecord(
@@ -1295,11 +1346,13 @@ def build_enlarged_punctuation_and_operators(
             )
 
     out.update(_parentheses(engine))
-    for left_g, right_g, sx_d in (
-        ("bracketleft", "bracketright", 1.18),
-        ("braceleft", "braceright", 1.12),
+    # Square brackets have their main stem on the outside. In curly
+    # braces it is the inside strokes that carry most of the weight.
+    for left_g, right_g, sx_d, inset in (
+        ("bracketleft", "bracketright", 1.18, 64),
+        ("braceleft", "braceright", 1.12, 6),
     ):
-        for name, bias in ((left_g, 44.0), (right_g, -44.0)):
+        for name, bias in ((left_g, inset), (right_g, -inset)):
             base = engine.transform_general_glyph(name, hmtx[name][0], forced_sx=sx_d, x_bias=bias)
             _, bottom, _, top = base.path.bounds
             pen = RecordingPen()

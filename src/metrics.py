@@ -9,6 +9,7 @@ from fontTools.pens.recordingPen import RecordingPen
 UPM = 2048
 CELL_WIDTH = 1232          # 16 * 77 = 0.6015625 em (exact integer 1/2, 1/4, 1/8 subdivisions)
 HALF_CELL = CELL_WIDTH // 2  # 616
+MIN_SIDE_BEARING = UPM // 64  # Ordinary ink, excluding joining terminal graphics.
 
 CAP_HEIGHT = 1490
 X_HEIGHT = 1118

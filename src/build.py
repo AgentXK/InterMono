@@ -69,7 +69,7 @@ from engine import (
     skia_bounds_unsheared,
 )
 from hinting import hint_cff, hint_truetype, validate_hints, validate_rendered_hints
-from optics import (AXIS_SYMBOLS, CIRCLED_OPERATORS, ENCLOSING_MARKS, build_compact_signs,
+from optics import (AXIS_SYMBOLS, CIRCLED_OPERATORS, ENCLOSING_MARKS, OGONEK_INSET, build_compact_signs,
                     center_symbols, fit_extreme_marks, fit_high_accents, fit_italic, fit_side_accents,
                     make_combining_marks, make_symbols, match_accented_bases,
                     remove_collapsed_contours, repair_mark_anchors)
@@ -86,6 +86,7 @@ from metrics import (
     HALF_CELL,
     ITALIC_PIVOT_Y,
     LINE_GAP,
+    MIN_SIDE_BEARING,
     OPERATOR_CENTER_Y,
     STYLES,
     UNDERLINE_POSITION,
@@ -95,8 +96,8 @@ from metrics import (
     StyleSpec,
 )
 
-VERSION = "1.222"
-RELEASE_VERSION = "1.2.22"
+VERSION = "1.223"
+RELEASE_VERSION = "1.2.23"
 VERSION_STR = f"Version {VERSION}; Inter Mono v{RELEASE_VERSION} (based on Inter v4.1)"
 OFL_COPYRIGHT = (
     "Copyright (c) 2016-2024 The Inter Project Authors (https://github.com/rsms/inter). "
@@ -484,11 +485,9 @@ def compile_style(
     punct_recs = build_enlarged_punctuation_and_operators(engine, orig_hmtx)
     assert records.keys().isdisjoint(punct_recs), "Punctuation must not override custom letters"
     records.update(punct_recs)
-    # Align the upright k stem with h. Relieve the two narrow counters in m.
-    if not style.is_italic and not style.is_bold:
-        records["k"] = engine.transform_general_glyph("k", orig_hmtx["k"][0], x_bias=18.0)
+    # Relieve the two narrow counters in m.
     records["m"] = engine.transform_general_glyph(
-        "m", orig_hmtx["m"][0], forced_target_width=1108 if style.is_bold else 1080,
+        "m", orig_hmtx["m"][0], forced_target_width=1096 if style.is_bold else 1080,
         density_exponent=0.45 if style.is_bold else 0.33,
         extra_weight_boost=-36 if style.is_bold else 0,
     )
@@ -569,6 +568,7 @@ def compile_style(
     k = style.shear
     min_u_allow = 38.0 - k * ITALIC_PIVOT_Y
     max_u_allow = (CELL_WIDTH - 38.0) - k * ITALIC_PIVOT_Y
+    detached_accents = {"hcircumflex", "Jcircumflex", "jcircumflex", "tcaron"}
 
     for gname in glyph_order:
         if gname in zero_width_glyphs or gname in records:
@@ -601,17 +601,21 @@ def compile_style(
                 mx_new_u = base_rec.map_x(mx_orig_u)
                 dx_mark = mx_new_u - mx_orig_u
                 m_skia = record_to_skia_path(placed_rec, lambda x, y, _d=dx_mark: (x + _d, y))
-                if gname in ("hcircumflex", "Jcircumflex", "tcaron"):
+                if k and gname == "iogonek" and cm.glyphName == "uni0328":
+                    # Match the anchor of the decomposed form on the new foot.
+                    tip = max(x for x, y in m_skia.points if y == 0)
+                    m_skia = m_skia.transform(translateX=base_rec.path.bounds[2] - OGONEK_INSET - tip)
+                if gname in detached_accents:
                     # Keep the stem and shoulder unchanged. Bring just the
                     # detached mark in from the edge of the final slanted cell.
                     l, _, r, _ = m_skia.bounds
-                    shift = max(32 - l, min(0, CELL_WIDTH - 32 - r))
+                    shift = max(MIN_SIDE_BEARING - l, min(0, CELL_WIDTH - MIN_SIDE_BEARING - r))
                     m_skia = m_skia.transform(translateX=shift)
                 acc_path = pathops.op(acc_path, m_skia, pathops.PathOp.UNION)
 
             cand_clean = pathops.simplify(acc_path, fix_winding=True)
             cb = skia_bounds_unsheared(cand_clean, k)
-            if cb is not None and (gname in ("hcircumflex", "Jcircumflex", "tcaron")
+            if cb is not None and (gname in detached_accents
                                    or c0.glyphName in ("W", "w", "AE", "ae", "uni0416", "uni0436", "omega")
                                    or (cb[0] >= min_u_allow and cb[2] <= max_u_allow)):
                 records[gname] = BaseTransformRecord(fn=base_rec.fn, path=cand_clean)
@@ -645,10 +649,11 @@ def compile_style(
     skia_paths.update(make_combining_marks(engine, zero_width_glyphs))
     zero_width_glyphs.update(ENCLOSING_MARKS)
 
-    # Keep canonically equivalent Greek punctuation consistent across NFC.
-    for ch in "ʹ;·":
-        canonical = unicodedata.normalize("NFC", ch)
-        skia_paths[cmap[ord(ch)]] = skia_paths[cmap[ord(canonical)]]
+    # Keep canonically equivalent punctuation and unit symbols consistent across NFC.
+    for ch in "ʹ;·KÅΩ":
+        name, canonical = cmap[ord(ch)], cmap[ord(unicodedata.normalize("NFC", ch))]
+        records[name] = records[canonical]
+        skia_paths[name] = skia_paths[canonical]
 
     # 4. Append upright terminal characters. Inter uses these seven PUA slots
     # for private drawings. Replace those mappings before subsetting.
@@ -803,19 +808,23 @@ def _validate_coding_glyphs(font: TTFont, style: StyleSpec, path: Path) -> None:
         points = [(x - style.shear * y, y) for x, y in endpoints]
 
         if name == "r":
-            # The flat foot must project past both edges of the stem.
-            baseline = [x for x, y in points if y == 0]
+            baseline = sorted(x for x, y in points if y == 0)
             height = 218 if style.is_bold else 154
             joins = sorted(x for x, y in points if y == height)
-            assert len(joins) == 4 and len(baseline) == 2, f"{path.name}: missing r foot"
-            assert min(baseline) + 140 < joins[1] < joins[2] < max(baseline) - 140
-            flag = [x for x, y in points if y == X_HEIGHT - height]
-            assert len(flag) == 2, f"{path.name}: missing r flag"
-            overhang = 20 if style.is_bold else 22
-            assert abs(min(baseline) - min(flag) - overhang) <= 1, f"{path.name}: r flag overhang"
+            flag = sorted(x for x, y in points if y == X_HEIGHT - height)
+            assert len(flag) == len(baseline) == 2, (path, "missing r flag or stem")
+            if style.is_italic:
+                # Straight, flat-cut stem continues from the flag to the baseline.
+                assert not joins and abs(baseline[0] - flag[1]) <= 1, (path, "italic r foot")
+                assert baseline[1] - baseline[0] == (286 if style.is_bold else 178)
+            else:
+                assert len(joins) == 4, f"{path.name}: missing r foot"
+                assert baseline[0] + 140 < joins[1] < joins[2] < baseline[1] - 140
+                overhang = 20 if style.is_bold else 22
+                assert abs(baseline[0] - flag[0] - overhang) <= 1, f"{path.name}: r flag overhang"
+                assert max(x for x, _ in points) - baseline[1] >= 195, f"{path.name}: long r foot"
             notch = [x for x, y in points if y == (830 if style.is_bold else 832)]
             assert len(notch) == 2 and max(notch) - min(notch) >= 23, f"{path.name}: r notch"
-            assert max(x for x, _ in points) - max(baseline) >= 195, f"{path.name}: long r foot"
         else:
             bar = [x for x, y in points if y == X_HEIGHT]
             assert max(bar) - min(bar) >= 899, f"{path.name}: narrow {name} crossbar"
@@ -825,7 +834,18 @@ def _validate_coding_glyphs(font: TTFont, style: StyleSpec, path: Path) -> None:
         shape = record_to_skia_path(draw_glyph_recording(glyphs, cmap[ord(c)]))
         return max(shape.contours, key=lambda p: p.area)
 
-    for ch, base in zip("ĥĴťΪЇ", "hJtΙІ", strict=True):
+    if style.is_italic:
+        def foot(c):
+            return sorted((x, y) for x, y in body(c).points if y < X_HEIGHT / 2)
+
+        reference = foot("l")
+        assert any(0 < y < (234 if style.is_bold else 164) for _, y in reference), (path, "missing bend")
+        for ch in "iıíìîïĩīĭǐỉịії":
+            assert foot(ch) == reference, (path, ch, "italic i terminal")
+        hooked = record_to_skia_path(draw_glyph_recording(glyphs, cmap[ord("į")]))
+        assert len(list(hooked.contours)) == 2 and body("į").bounds[1] < 0, (path, "detached ogonek")
+
+    for ch, base in zip("ĥĴĵťΪЇ", "hJȷtΙІ", strict=True):
         assert sorted(body(ch).points) == sorted(body(base).points), (path, ch, base)
     # A side accent needs room, but the base must still resemble the plain letter.
     for ch in "ďΈΉΌΎΏ":
@@ -887,6 +907,8 @@ def _validate_small_forms(font: TTFont, style: StyleSpec, path: Path) -> None:
 
     for role in SCRIPT_ROLES:
         zero, counter, dot = parts("zero." + role)
+        # Raised and lowered figures have their own slant pivots.
+        assert abs(sum(zero.bounds[::2]) - CELL_WIDTH) <= 2, (path, role, zero.bounds)
         l, b, r, t = dot.bounds
         assert 144 <= t-b <= 182 and abs(b+t-sum(zero.bounds[1::2])) <= 3, (path, role)
         # Measure the side gaps and figure proportions without the italic slant.
@@ -983,7 +1005,10 @@ def _validate_optics(font: TTFont, path: Path) -> None:
         if unicodedata.category(chr(cp)).startswith("M"):
             assert font["hmtx"][name][0] == 0, f"{path}: spacing mark {name}"
     solid_widths = {cmap[cp]: width for cp, width in SEPARATOR_EXTENTS.items()}
-    for name, (width, _) in font["hmtx"].metrics.items():
+    # These glyphs deliberately join the next terminal cell. Elsewhere a
+    # minimum on each side also protects pairs across mixed styles.
+    joining = {cmap[cp] for cp in (*range(0x2500, 0x25A0), *range(0xE0B0, 0xE0B4))}
+    for name, (width, bearing) in font["hmtx"].metrics.items():
         if width:
             shape = record_to_skia_path(draw_glyph_recording(gs, name))
             if not len(shape):
@@ -994,6 +1019,12 @@ def _validate_optics(font: TTFont, path: Path) -> None:
             assert 0 <= l < r <= limit and DESCENDER <= b < t <= ASCENDER, (
                 path, name, shape.bounds
             )
+            if name not in joining:
+                assert min(l, width-r) >= MIN_SIDE_BEARING, (path, name, l, width-r)
+                if "glyf" in font:
+                    glyph = font["glyf"][name]
+                    assert bearing == glyph.xMin, (path, name, bearing, glyph.xMin)
+                    assert min(bearing, width-glyph.xMax) >= MIN_SIDE_BEARING, (path, name)
     colon, semi = (sorted(p.bounds[1::2] for p in record_to_skia_path(outlines(ch)).contours)
                    for ch in ":;")
     assert len(colon) == len(semi) == 2 and colon[1] == semi[1], (path, colon, semi)
@@ -1349,6 +1380,7 @@ def validate_compiled_fonts(outputs: list[tuple[StyleSpec, dict[str, Path]]]) ->
                     assert "spacing=100" in line
 
     print(f"  [PASS] All styles and formats: exactly {len(REPERTOIRE)} Unicode code points.")
+    print(f"  [PASS] Non-joining spacing glyphs: at least {MIN_SIDE_BEARING} units on each side.")
     print("  [PASS] FreeType: TrueType and CFF hints, 8–32 ppem advances and 10–32 ppem dot gaps.")
     if shutil.which("hb-shape"):
         print("  [PASS] HarfBuzz: single combining marks on plain letters and digits, all formats.")

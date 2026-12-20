@@ -12,9 +12,10 @@ from arrows import ARROWS, make_arrows
 from engine import (BaseTransformRecord, MonospaceEngine, draw_glyph_recording,
                     record_to_skia_path, skia_bounds_unsheared)
 from metrics import (ASCENDER, BOX_MID_Y, CAP_HEIGHT, CELL_WIDTH, DESCENDER, HALF_CELL, ITALIC_PIVOT_Y,
-                     OPERATOR_CENTER_Y, X_HEIGHT)
+                     MIN_SIDE_BEARING, OPERATOR_CENTER_Y, X_HEIGHT)
 
 CIRCLED_OPERATORS = "⊕⊖⊗⊘⨸"
+OGONEK_INSET = 80
 AXIS_SYMBOLS = "‐‑‒–—•‣▪◦∅∞∶⌘⎋⌧⌫⌦⌥⎇⏏⏎※¤∑∏∫" + CIRCLED_OPERATORS + ARROWS
 
 # Symbols that should retain the source aspect ratio. Sizes are measured along
@@ -169,9 +170,10 @@ def make_symbols(engine: MonospaceEngine, cmap: dict[int, str]) -> dict[str, Bas
 
 def fit_italic(rec: BaseTransformRecord, shear: float) -> BaseTransformRecord:
     """Keep ink within the cell when an italic run touches an upright one."""
+    # Include off-curve points: TrueType uses them for its stored bearings.
     left, bottom, right, top = skia_bounds_unsheared(rec.path)
-    pad = 12
-    if left >= 0 and right <= CELL_WIDTH:
+    pad = MIN_SIDE_BEARING
+    if left >= pad - 0.001 and right <= CELL_WIDTH - pad + 0.001:
         return rec
     # Prefer translating the whole glyph. Compress only the excess width
     # in unslanted space, keeping the angle of the stems and anchor mapping.
@@ -185,7 +187,8 @@ def fit_italic(rec: BaseTransformRecord, shear: float) -> BaseTransformRecord:
 
 def fit_high_accents(rec: BaseTransformRecord) -> BaseTransformRecord:
     """Bring detached, overhanging marks in without shifting the base letter."""
-    if rec.path.bounds[2] <= CELL_WIDTH or rec.path.bounds[1] > X_HEIGHT:
+    limit = CELL_WIDTH - MIN_SIDE_BEARING
+    if skia_bounds_unsheared(rec.path)[2] <= limit or rec.path.bounds[1] > X_HEIGHT:
         return rec
     # Move all contours of an accent together, including the inside of a ring.
     parts = list(rec.path.contours)
@@ -197,8 +200,8 @@ def fit_high_accents(rec: BaseTransformRecord) -> BaseTransformRecord:
     body_top = max(p.bounds[3] for p in parts if p.bounds[1] <= X_HEIGHT + 40)
     if min(p.bounds[1] for p in high) <= body_top:
         return rec
-    shift = CELL_WIDTH - 20 - max(p.bounds[2] for p in high)
-    if shift >= 0 or min(p.bounds[0] for p in high) + shift < 12:
+    shift = limit - max(skia_bounds_unsheared(p)[2] for p in high)
+    if shift >= 0 or min(p.bounds[0] for p in high) + shift < MIN_SIDE_BEARING:
         return rec
     path = pathops.Path()
     for part in parts:
@@ -235,10 +238,14 @@ def fit_side_accents(engine: MonospaceEngine, records: dict[str, BaseTransformRe
         mark = min(records[name].path.contours, key=lambda p: p.area) if ch == "ď" else tonos
         mark = mark.transform(1, 0, -k, 1)
         gap = 0 if ch in "ΌΏ" else 80
-        if ch == "ď" and k:
-            # Leave room for the counter even in the slanted bold face.
-            mark = mark.transform(0.88, 0, 0, 1)
-            gap = 74
+        if k:
+            # Fit the side mark separately so the new outer margins don't
+            # take space out of the bowl of ď or the arms of accented Υ.
+            if ch == "ď":
+                mark = mark.transform(0.68 if engine.style.is_bold else 0.84, 0, 0, 1)
+                gap = 76
+            elif engine.style.is_bold:
+                mark = mark.transform(0.86, 0, 0, 1)
         ml, _, mr, _ = mark.bounds
         # The right-hand caron is above the bowl, so italic slant costs
         # additional space on that side. The tonos sits on the left.
@@ -428,8 +435,11 @@ def repair_mark_anchors(font: TTFont, shear: float) -> None:
                 else:
                     y = max(X_HEIGHT, g.yMax) if "acutecomb" in marks else 0
                     x = HALF_CELL if n == circle else HALF_CELL + shear * (y - ITALIC_PIVOT_Y)
-                    if "uni0328" in marks:
-                        x = g.xMax - 80
+                # The italic i now ends to the right of its original stem.
+                # Attach the ogonek to the terminal, as on italic l.
+                if "uni0328" in marks and (anchor is None or
+                                           (shear and n in ("i", "dotlessi", "uni0456"))):
+                    x = g.xMax - OGONEK_INSET
                 if "acutecomb" in marks and n in ("b", "d", "dcroat", "Ldot", "uni0491", "uni04BA"):
                     # The original anchors sit below the top of the stem.
                     x += shear * (g.yMax - y)
