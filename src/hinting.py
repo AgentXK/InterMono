@@ -159,7 +159,9 @@ def _validate_cell_edges(face, path: Path, flags: int, size: int, width: int) ->
             assert not (contact & (contact >> 1) & (contact >> 2)), (
                 path, size, first + second, "adjacent strokes")
     for pair in ("mm", "wm", "ww", "MM", "mW", "pW", "@@",
-                 "gi", "it", "ti", "in", "tt", "gt", "mt"):
+                 "gi", "it", "ti", "in", "tt", "gt", "mt",
+                 "ak", "ke", "aj", "ja", "er", "rr", "ro", "rw", "01", "10",
+                 "md", "nd", "pd", "mU", "pU"):
         assert not edges[pair[0]][1] & edges[pair[1]][0], (path, size, pair)
 
     # A non-empty column can still leave a pale seam in a progress bar.

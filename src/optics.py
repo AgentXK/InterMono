@@ -187,6 +187,59 @@ def fit_italic(rec: BaseTransformRecord, shear: float, *, left_pad: int = MIN_SI
     return BaseTransformRecord(lambda x: rec.map_x(x) * sx + dx, path.transform(translateX=dx))
 
 
+def balance_letter_spacing(engine: MonospaceEngine, records: dict[str, BaseTransformRecord],
+                           cmap: dict[int, str]) -> None:
+    """Balance the facing strokes without changing the fixed advance."""
+    bold, k = engine.style.is_bold, engine.shear
+
+    def adjust(rec: BaseTransformRecord, offset: float, trim: int) -> BaseTransformRecord:
+        # Work inside the fitted cell. Translate both edges of each stem
+        # and terminal together, taking the extra space out of the middle.
+        if k:
+            rec = fit_italic(rec, k)
+        left, _, right, _ = skia_bounds_unsheared(rec.path, k)
+        inset = 310 if bold else 192
+        start, end = left + inset, right - inset
+        assert end - start > offset + trim
+
+        def shift(x: float) -> float:
+            t = max(0, min(1, (x - start) / (end - start)))
+            return x + offset - (offset + trim) * t
+
+        pen = RecordingPen()
+        rec.path.draw(pen)
+        path = record_to_skia_path(pen.value, lambda x, y: (shift(x - k*y) + k*y, y))
+        return BaseTransformRecord(lambda x: shift(rec.map_x(x)), path)
+
+    # Give a straight left stem more air opposite open arms or a short bowl.
+    for chars, offset, trim in (
+        ("kĸкϗ", 48 if bold else 56, 0),
+        # The foot of upright K can touch a following italic stem at 12 px.
+        ("KКϏ", 56 if bold else 64, 0 if k else 16),
+        ("LΓГҐ", 36 if bold else 44, 0),
+        ("гґ", 32, 0),
+        ("FP", 24 if bold else 32, 0),
+    ):
+        for ch in chars:
+            name = cmap[ord(ch)]
+            records[name] = adjust(records[name], offset, trim)
+
+    if k:
+        # At 10–14 ppem the curve can meet a preceding arch in md, nd or
+        # pU. Move the left stroke inward without thinning either stem.
+        for name in ("d", "U"):
+            rec = records[name]
+            left = skia_bounds_unsheared(rec.path)[0]
+            if left < 96:
+                records[name] = adjust(rec, 96 - left, 0)
+
+    # Inter uses single-component aliases here. Reuse the fitted shapes
+    # before resolving the remaining composites, including accented K.
+    for group in ("KΚ", "ĸκ", "PΡР"):
+        for alias in group[1:]:
+            records[cmap[ord(alias)]] = records[cmap[ord(group[0])]]
+
+
 def fit_high_accents(rec: BaseTransformRecord) -> BaseTransformRecord:
     """Bring detached, overhanging marks in without shifting the base letter."""
     limit = CELL_WIDTH - MIN_SIDE_BEARING

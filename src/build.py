@@ -69,10 +69,10 @@ from engine import (
     skia_bounds_unsheared,
 )
 from hinting import hint_cff, hint_truetype, validate_hints, validate_rendered_hints
-from optics import (AXIS_SYMBOLS, CAP_TONES, CIRCLED_OPERATORS, ENCLOSING_MARKS, OGONEK_INSET, build_compact_signs,
-                    center_symbols, fit_extreme_marks, fit_high_accents, fit_italic, fit_side_accents,
-                    make_combining_marks, make_symbols, match_accented_bases,
-                    remove_collapsed_contours, repair_mark_anchors)
+from optics import (AXIS_SYMBOLS, CAP_TONES, CIRCLED_OPERATORS, ENCLOSING_MARKS, OGONEK_INSET,
+                    balance_letter_spacing, build_compact_signs, center_symbols, fit_extreme_marks,
+                    fit_high_accents, fit_italic, fit_side_accents, make_combining_marks,
+                    make_symbols, match_accented_bases, remove_collapsed_contours, repair_mark_anchors)
 from repertoire import (ADDITIONS, BRAILLE, EXTRA_ARROWS, MATH_SIGNS, REPERTOIRE, RESTORED,
                         SCRIPT_LETTERS, STATUS_SIGNS, restrict_repertoire, validate_repertoire)
 from technical import additional_glyphs
@@ -96,8 +96,8 @@ from metrics import (
     StyleSpec,
 )
 
-VERSION = "1.226"
-RELEASE_VERSION = "1.2.26"
+VERSION = "1.227"
+RELEASE_VERSION = "1.2.27"
 VERSION_STR = f"Version {VERSION}; Inter Mono v{RELEASE_VERSION} (based on Inter v4.1)"
 OFL_COPYRIGHT = (
     "Copyright (c) 2016-2024 The Inter Project Authors (https://github.com/rsms/inter). "
@@ -576,6 +576,9 @@ def compile_style(
         name = cmap[0x0237]
         records[name] = fit_italic(records[name], style.shear)
 
+    # Accents and other scripts reuse the fitted stems and their anchors.
+    balance_letter_spacing(engine, records, cmap)
+
     # 3. Pass 3 — Two-Tier Composite Resolution
     k = style.shear
     min_u_allow = 38.0 - k * ITALIC_PIVOT_Y
@@ -591,7 +594,9 @@ def compile_style(
         c0 = comps[0]
 
         used_tier_a = False
-        if (c0.glyphName in records and c0.x == 0 and c0.y == 0 and len(comps) >= 2
+        # Inter offsets the L in bold Ŀ by four units. Keep the fitted L
+        # and measure the middle dot relative to its original base.
+        if (c0.glyphName in records and (c0.x == 0 or gname == "Ldot") and c0.y == 0 and len(comps) >= 2
                 and all(c.glyphName != c0.glyphName for c in comps[1:])):
             base_rec = records[c0.glyphName]
             acc_path = pathops.Path()
@@ -603,7 +608,7 @@ def compile_style(
                 if not m_raw:
                     continue
                 placed_rec = [
-                    (op, tuple((p[0] + cm.x, p[1] + cm.y) if p is not None else None for p in pts))
+                    (op, tuple((p[0] + cm.x - c0.x, p[1] + cm.y) if p is not None else None for p in pts))
                     for op, pts in m_raw
                 ]
                 mb = rec_bounds_unsheared(placed_rec, k)
@@ -876,7 +881,7 @@ def _validate_coding_glyphs(font: TTFont, style: StyleSpec, path: Path) -> None:
         hooked = record_to_skia_path(draw_glyph_recording(glyphs, cmap[ord("į")]))
         assert len(list(hooked.contours)) == 2 and body("į").bounds[1] < 0, (path, "detached ogonek")
 
-    for ch, base in zip("ĥĴĵťΪЇ", "hJȷtΙІ", strict=True):
+    for ch, base in ("ĥh", "ĴJ", "ĵȷ", "ťt", "ΪΙ", "ЇІ", "ĶK", "ķk", "ĿL", "ЌК", "ќк", "ЃГ"):
         assert sorted(body(ch).points) == sorted(body(base).points), (path, ch, base)
     # A side accent needs room, but the base must still resemble the plain letter.
     for ch in "ďΈΉΌΎΏ":
@@ -1026,6 +1031,8 @@ def _validate_optics(font: TTFont, path: Path) -> None:
 
     assert (outlines("∆") != outlines("Δ")) == bool(font["head"].macStyle & 2), path
     assert outlines("M") == outlines("Μ") == outlines("М"), path
+    assert outlines("P") == outlines("Ρ") == outlines("Р"), path
+    assert outlines("K") == outlines("Κ") and outlines("ĸ") == outlines("κ"), path
     assert outlines("․") == outlines("."), path
     for cp in cmap:
         ch = chr(cp)

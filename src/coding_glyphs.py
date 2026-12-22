@@ -137,7 +137,8 @@ def build_coding_one(engine: MonospaceEngine, small: bool = False) -> BaseTransf
     """Builds `one` with Inter's crisp angled top flag and flat horizontal base slab."""
     bold = engine.style.is_bold
     shear = engine.shear
-    cx_u = engine.target_center_unsheared()
+    # Balance the left-facing flag in runs such as 010 and 141.
+    cx_u = engine.target_center_unsheared() + 24
 
     grade = (50 if bold else 110) if small else 0
     raw = draw_glyph_recording(engine.get_var_gset(engine.style.base_weight + grade), "one")
@@ -179,6 +180,9 @@ def _fit_script_letter(rec: BaseTransformRecord, letter: str, cx: float,
     # Keep a little extra room in the already narrow a, s and z.
     sx = 0.84 if letter in "mvwxy" else 0.91 if letter in "asz" else 0.89
     dx = cx * (1 - sx)
+    if letter == "k":
+        # Inter's separate script k needs the same optical correction.
+        dx += 32 if shear else 20
     shape = rec.path.transform(sx, 0, shear*(1-sx), 1, dx, 0)
     if letter in ("i", "j"):
         # The dot was scaled along with the bars. Round it about its own
@@ -370,7 +374,7 @@ def add_capital_j_bar(rec: BaseTransformRecord, engine: MonospaceEngine) -> Base
     stem = [p[0] - shear * p[1] for _, pts in pen.value for p in pts
             if p is not None and p[1] == CAP_HEIGHT]
     assert len(stem) == 2
-    length, thickness = (352, 252) if engine.style.is_bold else (380, 168)
+    length, thickness = (376, 252) if engine.style.is_bold else (428, 168)
     flag = _rect_unsheared(min(stem) - length, CAP_HEIGHT - thickness,
                             sum(stem) / 2, CAP_HEIGHT, shear)
     joined = pathops.op(rec.path, flag, pathops.PathOp.UNION)
@@ -517,11 +521,14 @@ def build_coding_r(engine: MonospaceEngine) -> BaseTransformRecord:
     bold, italic = engine.style.is_bold, engine.style.is_italic
     dx = engine.target_center_unsheared() - HALF_CELL
 
-    # Without the foot, leave more room at the tip before the next letter.
+    # Centre the unfooted stem farther right in italic runs like "error".
+    # Keep the tip in place and take up the difference in the shoulder.
     if italic:
-        dx -= 56 if bold else 48
+        dx += 8
 
     def pt(x: float, y: float) -> tuple[float, float]:
+        if italic:
+            x -= (64 if bold else 56) * max(0, min(1, (x - 650) / 296))
         return x + dx + engine.shear * y, y
 
     # Shorter foot, slightly overhanging flag and a deep open shoulder.
@@ -687,11 +694,13 @@ def build_coding_j_and_dotlessj(engine: MonospaceEngine) -> dict[str, BaseTransf
     orig_stem_cx = 0.5 * (stem_l0 + stem_r0)
     bar_h = 234.0 if bold else 164.0
 
-    new_stem_cx = cx_u + (156.0 if not bold else 154.0)
+    # The descender fills the lower left, but above the baseline j leans
+    # toward its right neighbour. Move the flag, dot and stem together.
+    new_stem_cx = cx_u + 100
     sl = new_stem_cx - 0.5 * stem_w
     sr = new_stem_cx + 0.5 * stem_w
 
-    hook_l = cx_u - (312.0 if not bold else 348.0)
+    hook_l = cx_u - (402 if bold else 368)
     tail_l = cx_u - (446.0 if not bold else 474.0)
 
     y_bot = -428.0 if not bold else -436.0
@@ -794,7 +803,7 @@ def build_coding_w(engine: MonospaceEngine, name: str) -> BaseTransformRecord:
     # Allow for the projecting foot and the heavier left side of italic w.
     center = HALF_CELL - k * height + max(0, outer + k * height - half) / 2
     if k:
-        center += 24
+        center += 32
     path = pathops.Path()
     pen = path.getPen()
     for i, (x, y) in enumerate(points):
