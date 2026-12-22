@@ -43,7 +43,7 @@ RESTORED = {
     "Superscript letters": "ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻ",
     "Subscript letters": "ₐₑₒₓₔₕₖₗₘₙₚₛₜᵢᵣᵤᵥⱼ",
     "Script operators": "⁻⁽⁾₊₋₌₍₎",
-    "Punctuation and spacing": "‑‒‣‥‱※\u2007\u202f",
+    "Punctuation and spacing": "‑‒‣‥※\u2007\u202f",
     "Units": "℃℉ΩKÅ",
     "Fractions": "⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞",
     "Arrows and keys": "↰↱↳↴↵↺↻⇤⟸⟹⟺⤓⌧⎇⏏",
@@ -58,7 +58,7 @@ BRAILLE = range(0x2800, 0x2900)
 ADDITIONS = frozenset(map(ord, STATUS_SIGNS + MATH_SIGNS + EXTRA_ARROWS)).union(BRAILLE)
 # Inter has the spacing double acute but no separate combining character.
 REPERTOIRE = CORE.union(map(ord, "".join(RESTORED.values())), ADDITIONS, {0x030B})
-assert len(CORE) == 986 and len(ADDITIONS) == 321 and len(REPERTOIRE) == 1434
+assert len(CORE) == 986 and len(ADDITIONS) == 321 and len(REPERTOIRE) == 1433
 
 
 def restrict_repertoire(font: TTFont) -> None:

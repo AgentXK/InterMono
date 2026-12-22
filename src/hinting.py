@@ -137,10 +137,10 @@ def _validate_cell_edges(face, path: Path, flags: int, size: int, width: int) ->
         bitmap = glyph.bitmap
         return glyph.bitmap_left, glyph.bitmap_top, bitmap.pitch, bitmap.rows, bitmap.buffer
 
-    # A bit per baseline-relative row makes every ordered ASCII pair cheap
+    # A bit per baseline-relative row makes every ordered pair cheap
     # to check. Half coverage distinguishes ink from a faint AA fringe.
     edges = {}
-    for code in range(33, 127):
+    for code in (*range(33, 127), ord("‰")):
         left, top, pitch, rows, pixels = raster(chr(code))
         def column(x):
             pos = x - left
@@ -161,7 +161,7 @@ def _validate_cell_edges(face, path: Path, flags: int, size: int, width: int) ->
     for pair in ("mm", "wm", "ww", "MM", "mW", "pW", "@@",
                  "gi", "it", "ti", "in", "tt", "gt", "mt",
                  "ak", "ke", "aj", "ja", "er", "rr", "ro", "rw", "01", "10",
-                 "md", "nd", "pd", "mU", "pU"):
+                 "md", "nd", "pd", "mU", "pU", "0%", "5%", "%%", "0‰", "2‰", "‰‰"):
         assert not edges[pair[0]][1] & edges[pair[1]][0], (path, size, pair)
 
     # A non-empty column can still leave a pale seam in a progress bar.

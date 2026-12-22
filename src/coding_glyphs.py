@@ -13,6 +13,7 @@ Includes:
 """
 
 from __future__ import annotations
+import math
 import pathops
 from fontTools.pens.recordingPen import RecordingPen
 
@@ -1069,39 +1070,60 @@ def build_dejavu_inter_at(engine: MonospaceEngine, y_offset: float = 0.0) -> Bas
     return BaseTransformRecord(fn=lambda x: x, path=pathops.simplify(carved, fix_winding=True))
 
 
-def build_solid_percent(engine: MonospaceEngine, lower_count: int = 1) -> BaseTransformRecord:
-    """Solid-dot %, ‰ and ‱. Give each row enough room inside one cell."""
+def build_solid_percent(engine: MonospaceEngine, *, per_mille: bool = False) -> BaseTransformRecord:
+    """Pair Inter's solid dots with a diagonal cut horizontally at both ends."""
     bold = engine.style.is_bold
-    # Diagonal left edge, horizontal run and thickness, dot diameter, dot
-    # centre inset from cap/baseline, upper centre x and lower centres x.
-    if lower_count == 1:
-        run, stroke, diameter = (722, 212, 480) if bold else (768, 158, 452)
-        x0 = HALF_CELL - (run + stroke) / 2
-        # Keep the outer dots clear of the next letter's baseline or bowl.
-        top = 324 if bold else 306
-        inset, row = 266, (CELL_WIDTH - top,)
-    elif lower_count == 2:
-        run, stroke, diameter = (656, 198, 330) if bold else (696, 152, 310)
-        inset, top = 218, 282
-        x0, row = (46, (604, 1028)) if bold else (54, (590, 1014))
-    elif lower_count == 3:
-        run, stroke, diameter = (562, 172, 218) if bold else (612, 142, 208)
-        inset, top = 184, 294
-        x0, row = (36, (470, 780, 1090)) if bold else (44, (454, 772, 1090))
+    tip_pad, dot_pad = 80, 136
+    if per_mille:
+        # Raise the slash to balance the gaps above and below its left end.
+        mid, angle = 902, math.radians(37)
+        stroke = 164 if bold else 136
+        upper = (360, CAP_HEIGHT - 254, 448) if bold else (346, CAP_HEIGHT - 252, 418)
+        size, y, gap = (396, 230, 120) if bold else (372, 232, 134)
+        right = CELL_WIDTH - dot_pad - size // 2
+        dots = [upper, (right - size - gap, y, size), (right, y, size)]
     else:
-        raise ValueError(lower_count)
+        mid, angle = CAP_HEIGHT // 2, math.radians(50)
+        stroke = 170 if bold else 140
+        size, inset = (528, 286) if bold else (500, 290)
+        x = dot_pad + size // 2
+        dots = [(x, CAP_HEIGHT - inset, size), (CELL_WIDTH - x, inset, size)]
+
+    # Project the perpendicular stroke thickness onto each horizontal cut.
+    cut = 2 * round(stroke / (2 * math.sin(angle)))
+    left, right = tip_pad, CELL_WIDTH - tip_pad
+    half_rise = round((right - left - cut) * math.tan(angle) / 2)
     shape = pathops.Path()
     pen = shape.getPen()
-    pen.moveTo((x0, 0))
-    pen.lineTo((x0 + run, CAP_HEIGHT))
-    pen.lineTo((x0 + run + stroke, CAP_HEIGHT))
-    pen.lineTo((x0 + stroke, 0))
+    low, high = mid - half_rise, mid + half_rise
+    if per_mille:
+        # At 37 degrees the outer corners taper to fine points. Join the
+        # horizontal and diagonal tangents with a small circular arc.
+        radius = 34 if bold else 28
+        slope = math.atan2(high - low, right - left - cut)
+        trim = radius / math.tan(slope / 2)
+        control = trim - 4 * radius / 3 * math.tan((math.pi - slope) / 4)
+        ux, uy = math.cos(slope), math.sin(slope)
+
+        def tip(x, y, direction):
+            t, c = direction * trim, direction * control
+            pen.lineTo((x + t, y))
+            pen.curveTo((x + c, y), (x + c * ux, y + c * uy), (x + t * ux, y + t * uy))
+
+        pen.moveTo((left + cut, low))
+        tip(left, low, 1)
+        pen.lineTo((right - cut, high))
+        tip(right, high, -1)
+    else:
+        pen.moveTo((left, low))
+        pen.lineTo((right - cut, high))
+        pen.lineTo((right, high))
+        pen.lineTo((left + cut, low))
     pen.closePath()
 
     dot = draw_glyph_recording(engine.gs_base, "period")
     xmin, ymin, xmax, ymax = rec_bounds_unsheared(dot)
-    centers = [(top, CAP_HEIGHT - inset)] + [(x, inset) for x in row]
-    for x, y in centers:
+    for x, y, diameter in dots:
         circle = _scale_contour_unsheared(
             dot, 0.0, diameter / (xmax - xmin), diameter / (ymax - ymin), x, y,
         )
@@ -1154,8 +1176,7 @@ def build_enlarged_punctuation_and_operators(
     cx_u = engine.target_center_unsheared()
     out: dict[str, BaseTransformRecord] = {}
     out["percent"] = build_solid_percent(engine)
-    out["perthousand"] = build_solid_percent(engine, 2)
-    out["uni2031"] = build_solid_percent(engine, 3)
+    out["perthousand"] = build_solid_percent(engine, per_mille=True)
     # The italic's top-right tip and bottom-left tip need equal clearance.
     hash_width = 1036 if shear else (1112 if bold else 1088)
     out["numbersign"] = engine.transform_general_glyph(

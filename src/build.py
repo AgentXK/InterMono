@@ -96,8 +96,8 @@ from metrics import (
     StyleSpec,
 )
 
-VERSION = "1.227"
-RELEASE_VERSION = "1.2.27"
+VERSION = "1.228"
+RELEASE_VERSION = "1.2.28"
 VERSION_STR = f"Version {VERSION}; Inter Mono v{RELEASE_VERSION} (based on Inter v4.1)"
 OFL_COPYRIGHT = (
     "Copyright (c) 2016-2024 The Inter Project Authors (https://github.com/rsms/inter). "
@@ -136,7 +136,6 @@ UPRIGHT_SINGLE_CPS: set[int] = UPRIGHT_ASCII_CPS | {
     0x2022,  # • bullet
     0x2023,  # ‣
     0x2030,  # ‰ perthousand
-    0x2031,  # ‱
     0x203B,  # ※
     0x203E,  # ‾ overline
     0x203F,  # ‿
@@ -899,16 +898,33 @@ def _validate_coding_glyphs(font: TTFont, style: StyleSpec, path: Path) -> None:
         if ch == "ď":
             gap = skia_bounds_unsheared(mark, style.shear)[0] - skia_bounds_unsheared(body_part, style.shear)[2]
             assert gap >= 70, (path, ch, gap)
-    for n, char in enumerate("%‰‱", 1):
+    for n, char in enumerate("%‰", 1):
         shape = record_to_skia_path(draw_glyph_recording(glyphs, cmap[ord(char)]))
-        parts = [part.bounds for part in pathops.simplify(shape).contours]
-        # One full-height diagonal, one solid upper dot and n solid lower dots.
-        assert len(parts) == n+2 and sum(b == 0 and t == CAP_HEIGHT for _, b, _, t in parts) == 1
-        dots = [p for p in parts if p[1] > 0]
+        parts = sorted(pathops.simplify(shape).contours, key=lambda p: p.bounds[2] - p.bounds[0])
+        assert len(parts) == n + 2, (path, char)
+        # Check the flat cuts separately from the rounded tips on per mille.
+        slash = parts[-1]
+        ends = [pts[-1] for _, pts in slash.segments if pts]
+        low, high = slash.bounds[1::2]
+        (l, _), (x1, y1), (x2, y2), (r, _) = sorted(p for p in ends if p[1] in (low, high))
+        assert y1 == low < high == y2 and x1 - l == r - x2 >= 130, (path, char)
+        x0, y0 = min(ends)
+        if char == "‰":
+            assert x0 < l and max(ends)[0] > r, (path, char)
+            assert sum(op in ("curveTo", "qCurveTo") for op, _ in slash.segments) >= 2, (path, char)
+        dx, dy = x2 - x0, y2 - y0
+        angle = math.degrees(math.atan2(dy, dx))
+        assert abs(angle - (50 if n == 1 else 37)) < 0.5, (path, char, angle)
+        dots = [part.bounds for part in parts[:-1]]
         lower = sorted(p for p in dots if p[3] < CAP_HEIGHT / 2)
-        assert len(dots) == n+1 and len(lower) == n, (path, char)
-        assert all(abs((r-l)-(t-b)) <= 2 for l, b, r, t in dots), (path, char)
-        assert all(q[0]-p[2] >= 90 for p, q in zip(lower, lower[1:])), (path, char)
+        assert len(lower) == n and sum(b > CAP_HEIGHT / 2 for _, b, _, _ in dots) == 1, (path, char)
+        assert all(q[0] - p[2] >= 110 for p, q in zip(lower, lower[1:])), (path, char)
+        for l, b, r, t in dots:
+            assert abs((r-l)-(t-b)) <= 2 and r-l >= (480 if n == 1 else 360), (path, char)
+            # Perpendicular clearance from the dot to the nearer edge of the diagonal.
+            x, y = (x0, y0) if b > CAP_HEIGHT / 2 else (x1, y1)
+            distance = abs(dx * ((b+t)/2 - y) - dy * ((l+r)/2 - x)) / math.hypot(dx, dy)
+            assert distance - (r-l)/2 >= 110, (path, char, distance)
     for cp in (ord("|"), 0x2016, 0x2502, *POWERLINE_CPS):
         name = cmap[cp]
         assert font["hmtx"][name][0] == CELL_WIDTH
