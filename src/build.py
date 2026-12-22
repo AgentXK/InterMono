@@ -96,8 +96,8 @@ from metrics import (
     StyleSpec,
 )
 
-VERSION = "1.225"
-RELEASE_VERSION = "1.2.25"
+VERSION = "1.226"
+RELEASE_VERSION = "1.2.26"
 VERSION_STR = f"Version {VERSION}; Inter Mono v{RELEASE_VERSION} (based on Inter v4.1)"
 OFL_COPYRIGHT = (
     "Copyright (c) 2016-2024 The Inter Project Authors (https://github.com/rsms/inter). "
@@ -853,11 +853,23 @@ def _validate_coding_glyphs(font: TTFont, style: StyleSpec, path: Path) -> None:
         shape = record_to_skia_path(draw_glyph_recording(glyphs, cmap[ord(c)]))
         return max(shape.contours, key=lambda p: p.area)
 
+    # Compare the facing edges at x-height, where the flag of i and the
+    # crossbar of t meet the vertical of g. Italic i has a narrower flag.
+    def top_edges(c):
+        xs = [x for x, y in body(c).points if y == X_HEIGHT]
+        return min(xs), max(xs)
+
+    il, ir = top_edges("i")
+    gi = CELL_WIDTH + il - top_edges("g")[1]
+    it = CELL_WIDTH + top_edges("t")[0] - ir
+    assert abs(gi - it) <= (256 if style.is_italic else 144), (path, "git", gi, it)
+
     if style.is_italic:
         def foot(c):
             return sorted((x, y) for x, y in body(c).points if y < X_HEIGHT / 2)
 
-        reference = foot("l")
+        # The centred i shares l's curve and terminal, offset as a unit.
+        reference = [(x + (58 if style.is_bold else 64), y) for x, y in foot("l")]
         assert any(0 < y < (234 if style.is_bold else 164) for _, y in reference), (path, "missing bend")
         for ch in "iıíìîïĩīĭǐỉịії":
             assert foot(ch) == reference, (path, ch, "italic i terminal")

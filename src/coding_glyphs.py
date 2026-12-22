@@ -474,16 +474,23 @@ def build_coding_i_and_dotlessi(engine: MonospaceEngine) -> dict[str, BaseTransf
     orig_stem_cx = 0.5 * (sb[0] + sb[2])
     if engine.style.is_italic:
         dotless_clean, new_stem_cx, _ = _round_foot_stem(engine, X_HEIGHT)
+        # The short flag faces the preceding letter at x-height. Centre
+        # the stem in the cell, translating l's terminal with it.
+        dotless_clean = dotless_clean.transform(translateX=cx_u - new_stem_cx)
+        new_stem_cx = cx_u
     else:
+        # Give the flag and foot room beside a right stem (gi, di).
+        offset = 40 if bold else 46
         stem_w = sb[2] - sb[0]
-        new_stem_cx = cx_u + (20.0 if not bold else 24.0)
+        new_stem_cx = cx_u + offset + (24 if bold else 20)
         bar_h = 234.0 if bold else 164.0
 
         stem_left = new_stem_cx - 0.5 * stem_w
         stem_right = new_stem_cx + 0.5 * stem_w
-        hook_left = cx_u - (398.0 if bold else 368.0)
-        foot_left = cx_u - (466.0 if bold else 436.0)
-        foot_right = cx_u + (478.0 if bold else 442.0)
+        hook_left = cx_u + offset - (398 if bold else 368)
+        foot_left = cx_u + offset - (466 if bold else 436)
+        # Keep the foot clear of a following italic stem on a 14 px grid.
+        foot_right = cx_u + 478
 
         stem_rect = _rect_unsheared(stem_left, 0.0, stem_right, float(X_HEIGHT), shear)
         top_hook = _rect_unsheared(hook_left, float(X_HEIGHT) - bar_h, stem_right, float(X_HEIGHT), shear)
@@ -593,17 +600,26 @@ def build_crossbar_letter(engine: MonospaceEngine, name: str) -> BaseTransformRe
         if abs(y - prev[-1][1]) > X_HEIGHT / 2:
             edges.append(x - k * y)
     left, right = sorted(edges)
-    stem = cx - (24 if italic_f else 58)
-    dx = stem - (left + right) / 2
-
-    half_width = 496 if bold else 470
-    tip = cx + half_width
-    bar_end = cx + (456 if bold else 430)
-    if italic_f:
+    if name == "t":
+        # Close the open side of it/lt with the stem. Keep the crossbar
+        # clear of a preceding upright and the terminal long enough for ti.
+        stem = cx - (112 if bold else 120)
+        start = cx - 512
+        bar_end = cx + (484 if bold else 470)
+        tip = cx + 496
+    elif italic_f:
         # Leave room for the true italic f's overhang at both ends of the cell.
+        stem = cx - 24
+        start = cx - (496 if bold else 470)
         tip = cx + (444 if bold else 430)
         tail = cx - (442 if bold else 420)
         bar_end = cx + (480 if bold else 452)
+    else:
+        stem = cx - 58
+        half_width = 496 if bold else 470
+        start, tip = cx - half_width, cx + half_width
+        bar_end = cx + (456 if bold else 430)
+    dx = stem - (left + right) / 2
 
     def map_x(x: float) -> float:
         # Keep the final angled cut intact. Distribute the extra length over
@@ -616,7 +632,6 @@ def build_crossbar_letter(engine: MonospaceEngine, name: str) -> BaseTransformRe
         return x + dx
 
     shape = record_to_skia_path(body, lambda x, y: (map_x(x - k * y) + k * y, y))
-    start = cx - half_width
     crossbar = _rect_unsheared(start, bar_y, bar_end, top, k)
     merged = pathops.op(shape, crossbar, pathops.PathOp.UNION)
     return BaseTransformRecord(fn=map_x, path=pathops.simplify(merged, fix_winding=True))
