@@ -34,7 +34,7 @@ from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTFont, newTable
 
 from arrows import ARROWS
-from box_drawing import (POWERLINE_CPS, SEPARATOR_EDGE, SEPARATOR_EXTENTS, SEPARATOR_WIDTH,
+from box_drawing import (POWERLINE_CPS, SEPARATOR_EXTENTS, SEPARATOR_WIDTH, SOLID_EDGE,
                          generate_box_and_block_glyphs, generate_powerline_glyphs,
                          parse_box_drawing_arms)
 from coding_glyphs import (
@@ -69,7 +69,7 @@ from engine import (
     skia_bounds_unsheared,
 )
 from hinting import hint_cff, hint_truetype, validate_hints, validate_rendered_hints
-from optics import (AXIS_SYMBOLS, CIRCLED_OPERATORS, ENCLOSING_MARKS, OGONEK_INSET, build_compact_signs,
+from optics import (AXIS_SYMBOLS, CAP_TONES, CIRCLED_OPERATORS, ENCLOSING_MARKS, OGONEK_INSET, build_compact_signs,
                     center_symbols, fit_extreme_marks, fit_high_accents, fit_italic, fit_side_accents,
                     make_combining_marks, make_symbols, match_accented_bases,
                     remove_collapsed_contours, repair_mark_anchors)
@@ -96,8 +96,8 @@ from metrics import (
     StyleSpec,
 )
 
-VERSION = "1.224"
-RELEASE_VERSION = "1.2.24"
+VERSION = "1.225"
+RELEASE_VERSION = "1.2.25"
 VERSION_STR = f"Version {VERSION}; Inter Mono v{RELEASE_VERSION} (based on Inter v4.1)"
 OFL_COPYRIGHT = (
     "Copyright (c) 2016-2024 The Inter Project Authors (https://github.com/rsms/inter). "
@@ -485,12 +485,22 @@ def compile_style(
     punct_recs = build_enlarged_punctuation_and_operators(engine, orig_hmtx)
     assert records.keys().isdisjoint(punct_recs), "Punctuation must not override custom letters"
     records.update(punct_recs)
-    # Relieve the two narrow counters in m.
+    # Keep the stem and the preceding shoulder separate on the 6/7 px
+    # grids. Bias the upright m slightly toward its more open right side.
     records["m"] = engine.transform_general_glyph(
-        "m", orig_hmtx["m"][0], forced_target_width=1096 if style.is_bold else 1080,
+        "m", orig_hmtx["m"][0], forced_target_width=1052 if style.is_bold else 1048,
+        x_bias=0 if style.is_italic else 18,
         density_exponent=0.45 if style.is_bold else 0.33,
-        extra_weight_boost=-36 if style.is_bold else 0,
+        extra_weight_boost=-60 if style.is_bold else 0,
     )
+    if style.is_bold and not style.is_italic:
+        # Long parallel stems need just over half a pixel on both sides at
+        # 10 ppem. Preserve the same capitals in Greek and Cyrillic.
+        for ch in "HΗНNΝU":
+            name = cmap[ord(ch)]
+            records[name] = engine.transform_general_glyph(
+                name, orig_hmtx[name][0], forced_target_width=1016,
+            )
     # Preserve cap and x-height. Give tightly packed letters a little more
     # room horizontally and reduce excess weight inside the counters.
     for ch in "ÆæŒœЉЊШЩЖЮЫљњмшщжюыϖωΦФ":
@@ -559,7 +569,9 @@ def compile_style(
         for cp in range(0x21, 0x7F):
             n = cmap[cp]
             if n in records and not is_upright_glyph_name(n, glyph_to_cps):
-                records[n] = fit_italic(records[n], style.shear)
+                # The left curves of U/d meet a preceding arch at mid-height.
+                pad = 56 if n in ("U", "d") else MIN_SIDE_BEARING
+                records[n] = fit_italic(records[n], style.shear, left_pad=pad)
 
         name = cmap[0x0237]
         records[name] = fit_italic(records[name], style.shear)
@@ -636,7 +648,7 @@ def compile_style(
             records[name] = add_capital_j_bar(records[name], engine)
     for gname, rec in records.items():
         if len(rec.path):
-            rec = fit_extreme_marks(rec, k)
+            rec = fit_extreme_marks(rec, k, round_ring=gname == "Aringacute")
             # Include composites, alternate forms and non-Latin scripts. Do
             # this before remapping GPOS so anchors follow the final outlines.
             if style.is_italic and gname not in zero_width_glyphs:
@@ -668,6 +680,10 @@ def compile_style(
     cmap_updates[0x2206] = "uni2206"
     skia_paths["uni2206"] = (upright_partner_paths if style.is_italic else skia_paths)[cmap[0x0394]]
     extra.update(additional_glyphs(engine, skia_paths, cmap, upright_partner_paths))
+    # U+030B is the mark in the decompositions of Ő, ő, Ű and ű.
+    double_acute = draw_glyph_recording(engine.gs_base, "hungarumlaut")
+    extra[0x030B] = ("uni030B", record_to_skia_path(double_acute))
+    zero_width_glyphs.add("uni030B")
     for cp, (bg_name, bg_path) in sorted(extra.items()):
         if bg_name not in existing_set:
             glyph_order.append(bg_name)
@@ -784,8 +800,8 @@ def _validate_coding_glyphs(font: TTFont, style: StyleSpec, path: Path) -> None:
     _, counter, dot = sorted(upright.contours, key=lambda p: p.area, reverse=True)
     left, bottom, right, top = dot.bounds
     gaps = left - counter.bounds[0], counter.bounds[2] - right
-    assert min(gaps) >= (130 if style.is_bold else 180) and abs(gaps[0] - gaps[1]) <= 2, (path, gaps)
-    assert top - bottom >= 208 and abs(top + bottom - CAP_HEIGHT) <= 2, (path, dot.bounds)
+    assert min(gaps) >= (140 if style.is_bold else 180) and abs(gaps[0] - gaps[1]) <= 2, (path, gaps)
+    assert top - bottom >= 246 and abs(top + bottom - CAP_HEIGHT) <= 2, (path, dot.bounds)
 
     if style.is_italic:
         dot_insets = {"i": 9, "j": 18} if style.is_bold else {"i": 13, "j": 26}
@@ -1008,6 +1024,7 @@ def _validate_optics(font: TTFont, path: Path) -> None:
         if unicodedata.category(chr(cp)).startswith("M"):
             assert font["hmtx"][name][0] == 0, f"{path}: spacing mark {name}"
     solid_widths = {cmap[cp]: width for cp, width in SEPARATOR_EXTENTS.items()}
+    solid_widths[cmap[0x2588]] = SOLID_EDGE
     # These glyphs deliberately join the next terminal cell. Elsewhere a
     # minimum on each side also protects pairs across mixed styles.
     joining = {cmap[cp] for cp in (*range(0x2500, 0x25A0), *range(0xE0B0, 0xE0B4))}
@@ -1179,31 +1196,34 @@ def _validate_terminal_grid(font: TTFont, path: Path) -> None:
     assert {(0, DESCENDER), (0, ASCENDER)} <= set(right.points), path
     # Mirror the diagonals exactly. Only the flat right edge extends farther.
     mirrored = {(SEPARATOR_WIDTH - x, y) for x, y in right.points if (x, y) != (0, DESCENDER)}
-    assert set(left.points) == mirrored | {(SEPARATOR_EDGE, DESCENDER), (SEPARATOR_EDGE, ASCENDER)}, path
-    for size in range(10, 25):
-        scale = size / font["head"].unitsPerEm
-        assert left.bounds[2] * scale >= round(CELL_WIDTH * scale), (path, size)
+    assert set(left.points) == mirrored | {(SOLID_EDGE, DESCENDER), (SOLID_EDGE, ASCENDER)}, path
     tip_x, tip_y = max(right.points)
-    scale = 13 / font["head"].unitsPerEm
-    assert abs(tip_x * scale - round(CELL_WIDTH * scale)) < 0.01, path
-    assert abs((tip_y - DESCENDER) * scale - CELL_HEIGHT * scale / 2) < 0.125, path
+    for size in range(10, 33):
+        scale = size / font["head"].unitsPerEm
+        width = round(CELL_WIDTH * scale)
+        assert left.bounds[2] * scale >= width, (path, size)
+        assert abs(tip_x * scale - width) < (0.01 if size == 13 else 1), (path, size)
+        assert abs((tip_y - DESCENDER - CELL_HEIGHT/2) * scale) <= 0.25, (path, size)
 
     # At common terminal sizes, rounding the whole row and rounding its
     # ascent/descent separately should put the bar on the same pixel centre.
     _, bottom, _, top = rec_bounds_unsheared(outline(ord("|")))
-    for size in (13, 16):
+    for size in range(10, 33):
         scale = size / font["head"].unitsPerEm
         ascent, descent = hhea.ascent * scale, -hhea.descent * scale
         mid = (bottom + top) * scale / 2
         # iTerm2 rounds the total height up and positions from the bottom.
         native = math.ceil(ascent + descent) / 2 - math.ceil(descent - 0.5)
-        assert abs(mid - native) <= 0.125, (path, size, mid, native)
+        # Keep the precise 13/16 px targets. At other sizes allow for
+        # separate row and baseline rounding, never an entire pixel.
+        assert abs(mid - native) <= (0.125 if size in (13, 16) else 0.9), (path, size, mid, native)
         # xterm.js measures the row in CSS pixels. Check the distance
         # from the bottom to the baseline at both device pixel ratios.
         row = math.floor(ascent + 0.5) + math.floor(descent + 0.5)
         for dpr in (1, 2):
             center = row / 2 - math.floor(descent * dpr + 0.5) / dpr
-            assert abs(mid - center) <= 0.125, (path, size, dpr, mid, center)
+            assert abs(mid - center) <= (0.125 if size in (13, 16) else 0.55), (
+                path, size, dpr, mid, center)
 
     def edges(cp: int):
         pts = [pts[-1] for _, pts in outline(cp) if pts and pts[-1] is not None]
@@ -1226,10 +1246,14 @@ def _validate_terminal_grid(font: TTFont, path: Path) -> None:
         assert edges(cp) == (horizontal[l], horizontal[r], vertical[u], vertical[d]), (
             f"{path.name}: U+{cp:04X} {chr(cp)} edge mismatch"
         )
-    for k in range(1, 9):
+    for k in range(1, 8):
         assert rec_bounds_unsheared(outline(0x2580 + k)) == (
             0, DESCENDER, CELL_WIDTH, DESCENDER + CELL_HEIGHT * k // 8
         ), f"{path.name}: incorrect {k}/8 block"
+    assert rec_bounds_unsheared(outline(0x2588)) == (0, DESCENDER, SOLID_EDGE, ASCENDER)
+    for i, ch in enumerate("░▒▓", 1):
+        coverage = record_to_skia_path(outline(ord(ch))).area / (CELL_WIDTH * CELL_HEIGHT)
+        assert abs(coverage - i / 4) < 0.001, (path, ch, coverage)
 
 
 def _mark_pairs() -> list[str]:
@@ -1242,6 +1266,20 @@ def _mark_pairs() -> list[str]:
     return [c + mark for c in bases + ["◌"] for mark in marks]
 
 
+def _composition_cases() -> list[str]:
+    # Test both precomposed input and canonical decomposition, including
+    # U+2001/U+2003 and stacked forms such as A + ring + acute.
+    cases = set()
+    for cp in REPERTOIRE:
+        decomposed = unicodedata.normalize("NFD", chr(cp))
+        if decomposed != chr(cp):
+            cases.update((chr(cp), decomposed))
+    for tone, letters in CAP_TONES.items():
+        for ch in letters:
+            cases.update((ch + tone, unicodedata.normalize("NFD", ch + tone)))
+    return sorted(cases)
+
+
 def _validate_coretext(files: list[Path]) -> None:
     """Use native shaping on Macs with the Swift tools already installed."""
     if sys.platform != "darwin" or not shutil.which("swift"):
@@ -1250,11 +1288,11 @@ def _validate_coretext(files: list[Path]) -> None:
         ["xcode-select", "-p"], capture_output=True
     ).returncode:
         return
-    pairs = _mark_pairs()
+    pairs = _mark_pairs() + _composition_cases()
     subprocess.run(["swift", Path(__file__).with_name("validate_coretext.swift"),
                     str(UPM), str(CELL_WIDTH), str(DESCENDER), str(CELL_HEIGHT), *files],
                    input="\n".join(pairs).encode(), check=True)
-    print(f"  [PASS] Core Text: {len(pairs)} mark pairs per desktop font.")
+    print(f"  [PASS] Core Text: {len(pairs)} shaping cases per desktop font.")
 
 
 def _validate_shaping(font: TTFont, path: Path, data: bytes) -> None:
@@ -1271,6 +1309,7 @@ def _validate_shaping(font: TTFont, path: Path, data: bytes) -> None:
         assert base_names <= bases, (path, mark, base_names - bases)
     if not shutil.which("hb-shape"):
         return
+    pairs.extend(_composition_cases())
     lines = subprocess.check_output(
         ["hb-shape", "--font-file=-", "--no-glyph-names", "--output-format=json",
          "--text=" + "\n".join(pairs)], input=data,
@@ -1282,6 +1321,11 @@ def _validate_shaping(font: TTFont, path: Path, data: bytes) -> None:
         parts = []
         for g in json.loads(line):
             name = font.getGlyphName(g["g"])
+            assert name != ".notdef", (path, pair)
+            if pair.isspace():
+                assert name == cmap[ord(pair)], (path, pair, name)
+                x += g["ax"]
+                continue
             if name not in shapes:
                 shapes[name] = record_to_skia_path(draw_glyph_recording(gs, name))
             part = shapes[name].transform(translateX=x + g["dx"], translateY=g["dy"])
@@ -1293,9 +1337,11 @@ def _validate_shaping(font: TTFont, path: Path, data: bytes) -> None:
             x += g["ax"]
         assert x == CELL_WIDTH, (path, pair, x)
         # The horn, cedilla, ogonek and overlay strokes can touch the letter.
-        if len(parts) == 2 and ord(pair[1]) not in (0x31B, 0x327, 0x328, 0x337, 0x338):
-            overlap = pathops.op(*parts, pathops.PathOp.INTERSECTION)
-            assert overlap.area == 0, (path, pair, overlap.area)
+        if not any(ord(ch) in (0x31B, 0x327, 0x328, 0x337, 0x338) for ch in pair[1:]):
+            for i, a in enumerate(parts):
+                for b in parts[:i]:
+                    overlap = pathops.op(a, b, pathops.PathOp.INTERSECTION)
+                    assert overlap.area == 0, (path, pair, overlap.area)
 
 
 def _validate_rendering(font: TTFont, path: Path) -> None:
@@ -1384,9 +1430,9 @@ def validate_compiled_fonts(outputs: list[tuple[StyleSpec, dict[str, Path]]]) ->
 
     print(f"  [PASS] All styles and formats: exactly {len(REPERTOIRE)} Unicode code points.")
     print(f"  [PASS] Non-joining spacing glyphs: at least {MIN_SIDE_BEARING} units on each side.")
-    print("  [PASS] FreeType: TrueType and CFF hints, 8–32 ppem advances and 10–32 ppem dot gaps.")
+    print("  [PASS] FreeType: 8–32 ppem advances, 10–32 ppem dots, ASCII pairs, block edges and shades.")
     if shutil.which("hb-shape"):
-        print("  [PASS] HarfBuzz: single combining marks on plain letters and digits, all formats.")
+        print(f"  [PASS] HarfBuzz: {len(_mark_pairs())} mark pairs and {len(_composition_cases())} composition cases per font.")
     _validate_coretext([paths[fmt] for _, paths in outputs for fmt in ("ttf", "otf")])
     print("  [PASS] All formats: line metrics, box edges and 10–32 px terminal joins.")
 

@@ -38,6 +38,8 @@ CORE = _expand(_RANGES)
 RESTORED = {
     "Latin case pairs": "ɛƑ",
     "Pinyin": "ǏǑǓǕǗǙǛḾḿǸǹ",
+    "Stacked accents": "ǺǻḔḕḖḗṐṑṒṓ",
+    "Canonical spaces": "\u2003",
     "Superscript letters": "ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻ",
     "Subscript letters": "ₐₑₒₓₔₕₖₗₘₙₚₛₜᵢᵣᵤᵥⱼ",
     "Script operators": "⁻⁽⁾₊₋₌₍₎",
@@ -54,8 +56,9 @@ MATH_SIGNS = "∈∉∩∪⊂⊃⊆⊇∀∃∧∨⊤⊥∇∝∓∘⋅∗≪≫
 EXTRA_ARROWS = "⇠⇡⇢⇣⇑⇓⇕↲↤↦⇄⇆"
 BRAILLE = range(0x2800, 0x2900)
 ADDITIONS = frozenset(map(ord, STATUS_SIGNS + MATH_SIGNS + EXTRA_ARROWS)).union(BRAILLE)
-REPERTOIRE = CORE.union(map(ord, "".join(RESTORED.values())), ADDITIONS)
-assert len(CORE) == 986 and len(ADDITIONS) == 321 and len(REPERTOIRE) == 1422
+# Inter has the spacing double acute but no separate combining character.
+REPERTOIRE = CORE.union(map(ord, "".join(RESTORED.values())), ADDITIONS, {0x030B})
+assert len(CORE) == 986 and len(ADDITIONS) == 321 and len(REPERTOIRE) == 1434
 
 
 def restrict_repertoire(font: TTFont) -> None:

@@ -25,10 +25,11 @@ POWERLINE_CPS = {0xE0A0, 0xE0A1, 0xE0A2, 0xE0B0, 0xE0B1, 0xE0B2, 0xE0B3}
 # At 13 pt, iTerm2 rounds the 7.82 pt advance to 8 pt. Both triangles
 # use that span for the diagonals, keeping their tips in place.
 SEPARATOR_WIDTH = CELL_WIDTH + 28
-# The flat edge of the left-pointing triangle meets a solid background.
-# Cover the largest rounded-up cell (7 pt at 11 pt) on that side only.
-SEPARATOR_EDGE = math.ceil(7 * UPM / 11)
-SEPARATOR_EXTENTS = {0xE0B0: SEPARATOR_WIDTH, 0xE0B2: SEPARATOR_EDGE}
+# The widest rounded cell between 10 and 32 ppem is 7 px at 11 ppem.
+# Extend the flat edge of solid fills to cover the last column. Keep the
+# advance and all fractional block boundaries on the original grid.
+SOLID_EDGE = math.ceil(7 * UPM / 11)
+SEPARATOR_EXTENTS = {0xE0B0: SEPARATOR_WIDTH, 0xE0B2: SOLID_EDGE}
 
 
 def _rect(xa: float, ya: float, xb: float, yb: float) -> pathops.Path:
@@ -128,8 +129,8 @@ def generate_powerline_glyphs(is_bold: bool) -> dict[int, tuple[str, pathops.Pat
     foot = SEPARATOR_WIDTH * (1 - (tip - Y0) / (Y1 - tip))
     paths[0xE0B0] = _polygon((0, Y0), (foot, Y0), (SEPARATOR_WIDTH, tip), (0, Y1))
     paths[0xE0B2] = _polygon(
-        (SEPARATOR_EDGE, Y0), (SEPARATOR_WIDTH - foot, Y0), (0, tip),
-        (SEPARATOR_WIDTH, Y1), (SEPARATOR_EDGE, Y1),
+        (SOLID_EDGE, Y0), (SEPARATOR_WIDTH - foot, Y0), (0, tip),
+        (SEPARATOR_WIDTH, Y1), (SOLID_EDGE, Y1),
     )
     for cp, start, end in ((0xE0B0, X0, X1), (0xE0B2, X1, X0)):
         inset = math.copysign(236 if is_bold else 180, end - start)
@@ -384,31 +385,19 @@ def _build_shade(density: str) -> pathops.Path:
                     rects.append(_rect(X0 + c * cw, Y0 + r * rh, X0 + (c + 1) * cw, Y0 + (r + 1) * rh))
         return _union_all(rects)
 
-    if density == "light":
-        # 25% staggered dot tiles
-        rects = []
-        dw = cw * 0.52
-        dh = rh * 0.50
-        for r in range(rows):
-            for c in range(cols):
-                if (r + c) % 2 == 0:
-                    cx = X0 + (c + 0.5) * cw
-                    cy = Y0 + (r + 0.5) * rh
-                    rects.append(_rect(cx - 0.5 * dw, cy - 0.5 * dh, cx + 0.5 * dw, cy + 0.5 * dh))
-        return _union_all(rects)
-
-    # 75% dark shade: full block minus staggered holes
-    full = _rect(X0, Y0, X1, Y1)
-    holes = []
-    hw = cw * 0.50
-    hh = rh * 0.48
+    # Only half the tiles carry a dot, so each square must cover half
+    # its tile. Keep the same checkerboard phase across all three levels.
+    radius = round(math.sqrt(cw * rh / 2) / 2)
+    dark = density == "dark"
+    dots = []
     for r in range(rows):
         for c in range(cols):
-            if (r + c) % 2 == 1:
+            if (r + c) % 2 == int(dark):
                 cx = X0 + (c + 0.5) * cw
                 cy = Y0 + (r + 0.5) * rh
-                holes.append(_rect(cx - 0.5 * hw, cy - 0.5 * hh, cx + 0.5 * hw, cy + 0.5 * hh))
-    return _diff(full, _union_all(holes))
+                dots.append(_rect(cx - radius, cy - radius, cx + radius, cy + radius))
+    pattern = _union_all(dots)
+    return _diff(_rect(X0, Y0, X1, Y1), pattern) if dark else pattern
 
 
 def generate_box_and_block_glyphs(is_bold: bool) -> dict[int, tuple[str, pathops.Path]]:
@@ -467,7 +456,7 @@ def generate_box_and_block_glyphs(is_bold: bool) -> dict[int, tuple[str, pathops
             k = cp - 0x2580
             path = _rect(X0, Y0, X1, Y0 + CELL_H * (k / 8.0))
         elif cp == 0x2588:  # FULL BLOCK
-            path = _rect(X0, Y0, X1, Y1)
+            path = _rect(X0, Y0, SOLID_EDGE, Y1)
         elif 0x2589 <= cp <= 0x258F:  # LEFT (8-k)/8 BLOCK
             k = 0x2590 - cp  # 2589 -> 7/8 ... 258F -> 1/8
             path = _rect(X0, Y0, X0 + (X1 - X0) * (k / 8.0), Y1)

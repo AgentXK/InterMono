@@ -16,6 +16,8 @@ from metrics import (ASCENDER, BOX_MID_Y, CAP_HEIGHT, CELL_WIDTH, DESCENDER, HAL
 
 CIRCLED_OPERATORS = "⊕⊖⊗⊘⨸"
 OGONEK_INSET = 80
+# Additional tones without a precomposed outline in the shipped repertoire.
+CAP_TONES = {"\u0301": "ĀĪŪȲÁÉÍÓÚÝ", "\u0300": "ĀĪŪȲÀÈÌÒÙỲ", "\u0304": "ÁÉÍÓÚÝ"}
 AXIS_SYMBOLS = "‐‑‒–—•‣▪◦∅∞∶⌘⎋⌧⌫⌦⌥⎇⏏⏎※¤∑∏∫" + CIRCLED_OPERATORS + ARROWS
 
 # Symbols that should retain the source aspect ratio. Sizes are measured along
@@ -168,20 +170,20 @@ def make_symbols(engine: MonospaceEngine, cmap: dict[int, str]) -> dict[str, Bas
     return out
 
 
-def fit_italic(rec: BaseTransformRecord, shear: float) -> BaseTransformRecord:
+def fit_italic(rec: BaseTransformRecord, shear: float, *, left_pad: int = MIN_SIDE_BEARING) -> BaseTransformRecord:
     """Keep ink within the cell when an italic run touches an upright one."""
     # Include off-curve points: TrueType uses them for its stored bearings.
     left, bottom, right, top = skia_bounds_unsheared(rec.path)
-    pad = MIN_SIDE_BEARING
-    if left >= pad - 0.001 and right <= CELL_WIDTH - pad + 0.001:
+    limit = CELL_WIDTH - MIN_SIDE_BEARING
+    if left >= left_pad - 0.001 and right <= limit + 0.001:
         return rec
     # Prefer translating the whole glyph. Compress only the excess width
     # in unslanted space, keeping the angle of the stems and anchor mapping.
-    extra = max(0, right - left - (CELL_WIDTH - 2 * pad))
+    extra = max(0, right - left - (limit - left_pad))
     sx = 1 - extra / (right - left - shear * (top - bottom))
     path = rec.path.transform(sx, 0, shear * (1 - sx), 1)
     left, _, right, _ = skia_bounds_unsheared(path)
-    dx = max(pad - left, min(0, CELL_WIDTH - pad - right))
+    dx = max(left_pad - left, min(0, limit - right))
     return BaseTransformRecord(lambda x: rec.map_x(x) * sx + dx, path.transform(translateX=dx))
 
 
@@ -403,21 +405,31 @@ def repair_mark_anchors(font: TTFont, shear: float) -> None:
     circle = font.getBestCmap()[0x25CC]
     letters.add(circle)
     table = font["GPOS"].table
+    font["GDEF"].table.GlyphClassDef.classDefs["uni030B"] = 3
     pairs = {}
     bold = font["OS/2"].usWeightClass >= 700
     glyph_ids = font.getReverseGlyphMap()
-    for lookup in font["GPOS"].table.LookupList.Lookup:
+    lookups = table.LookupList.Lookup
+    for index, lookup in enumerate(lookups):
         if lookup.LookupType != 4:
             continue
         for i, st in enumerate(lookup.SubTable):
             assert st.ClassCount == 1
             marks = {}
             limits = {}
-            for name, rec in zip(st.MarkCoverage.glyphs, st.MarkArray.MarkRecord):
+            anchors = {n: r.MarkAnchor for n, r in zip(st.MarkCoverage.glyphs, st.MarkArray.MarkRecord)}
+            if "uni030F" in anchors:
+                # Mirror the double grave's optical offset about the stem.
+                grave, acute = glyf["uni030F"], glyf["uni030B"]
+                base = anchors["uni030F"]
+                cx = (acute.xMin + acute.xMax + grave.xMin + grave.xMax) / 2
+                anchors["uni030B"] = buildAnchor(round(cx - base.XCoordinate -
+                                                      shear * (acute.yMax + acute.yMin - 2*X_HEIGHT)),
+                                                X_HEIGHT)
+            for name, ma in anchors.items():
                 # The ring is tall and the double grave extends far to the
                 # left. Give each independent bounds in the top-mark lookup.
-                cls = {"uni030A": 1, "uni030F": 2}.get(name, 0)
-                ma = rec.MarkAnchor
+                cls = {"uni030A": 1, "uni030F": 2, "uni030B": 3}.get(name, 0)
                 marks[name] = (cls, ma)
                 g = glyf[name]
                 x, y = ma.XCoordinate, ma.YCoordinate
@@ -463,7 +475,10 @@ def repair_mark_anchors(font: TTFont, shear: float) -> None:
                 bases[n] = {cls: buildAnchor(round(max(l, min(x, r))), round(max(b, min(y, t))))
                             for cls,(l,b,r,t) in limits.items()}
             if "dotbelow" in marks:
-                pairs = _position_below_marks(glyf, marks, bases, bold, shear)
+                pairs.update(_position_below_marks(glyf, marks, bases, bold, shear))
+            if "acutecomb" in marks:
+                pairs.update(_position_stacked_accents(font, marks, bases))
+                top_lookup = index
             lookup.SubTable[i] = buildMarkBasePosSubtable(marks, bases, glyph_ids)
 
     # Explicitly attach the horn and overlays to the end of the cell. Without
@@ -471,12 +486,61 @@ def repair_mark_anchors(font: TTFont, shear: float) -> None:
     overlays = buildMarkBasePosSubtable(
         {n: (0, buildAnchor(0, 0)) for n in ("uni031B", "uni0337", "uni0338")},
         {n: {0: buildAnchor(CELL_WIDTH, 0)} for n in letters}, glyph_ids)
-    feature = next(r.Feature for r in table.FeatureList.FeatureRecord if r.FeatureTag == "mark")
-    for subtables in ([overlays], buildPairPosGlyphs(pairs, glyph_ids)):
-        feature.LookupListIndex.append(len(table.LookupList.Lookup))
-        table.LookupList.Lookup.append(buildLookup(subtables, table="GPOS"))
-    feature.LookupCount = len(feature.LookupListIndex)
-    table.LookupList.LookupCount = len(table.LookupList.Lookup)
+    # In Core Text the mark follows the base only if the pair placement
+    # precedes top attachment. Leave the below-mark lookups ahead of it.
+    lookups.insert(top_lookup, buildLookup(buildPairPosGlyphs(pairs, glyph_ids), table="GPOS"))
+    lookups.append(buildLookup([overlays], table="GPOS"))
+    for rec in table.FeatureList.FeatureRecord:
+        ids = [i + 1 if i >= top_lookup else i for i in rec.Feature.LookupListIndex]
+        if rec.FeatureTag == "mark":
+            ids.extend([top_lookup, len(lookups) - 1])
+        rec.Feature.LookupListIndex = sorted(ids)
+        rec.Feature.LookupCount = len(ids)
+    table.LookupList.LookupCount = len(lookups)
+
+
+def _position_stacked_accents(font: TTFont, marks, bases) -> dict:
+    """Fit extra tones on capitals such as Ā + acute without changing the advance."""
+    cmap, glyf, glyphs = font.getBestCmap(), font["glyf"], font.getGlyphSet()
+    pairs = {}
+    for accent, letters in CAP_TONES.items():
+        mark = cmap[ord(accent)]
+        original, anchor = marks[mark]
+        cls = max(c for c, _ in marks.values()) + 1
+        marks[mark] = (cls, anchor)
+        for positions in bases.values():
+            positions[cls] = positions[original]
+        # There is not enough room for two full-height accents in the
+        # ascender. Tuck the second beside the first, keeping the cap on
+        # the baseline. Measure the actual sloping edges of the accents.
+        shape = record_to_skia_path(draw_glyph_recording(glyphs, mark))
+        dy = ASCENDER - 8 - glyf[mark].yMax
+        for ch in letters:
+            name = cmap[ord(ch)]
+            base = record_to_skia_path(draw_glyph_recording(glyphs, name))
+            halo = base.transform()
+            halo.stroke(56, pathops.LineCap.BUTT_CAP, pathops.LineJoin.MITER_JOIN, 2)
+            halo = pathops.op(base, halo, pathops.PathOp.UNION)
+            origin = bases[name][cls].XCoordinate - anchor.XCoordinate
+            candidates = []
+            for direction in (-1, 1):
+                for offset in range(0, CELL_WIDTH, 8):
+                    dx = origin + direction * offset
+                    part = shape.transform(translateX=dx, translateY=dy)
+                    left, _, right, _ = part.bounds
+                    shift = round(max(12-left, min(0, CELL_WIDTH-12-right)))
+                    if glyf[name].xMin + shift < 12 or glyf[name].xMax + shift > CELL_WIDTH-12:
+                        break
+                    if pathops.op(halo, part, pathops.PathOp.INTERSECTION).area == 0:
+                        candidates.append((abs(shift), offset, dx, shift))
+                        break
+            if not candidates:
+                raise ValueError(f"Cannot fit accents on {ch + accent}")
+            _, _, dx, shift = min(candidates)
+            bases[name][cls] = buildAnchor(anchor.XCoordinate + dx, anchor.YCoordinate + dy)
+            if shift:
+                pairs[name, mark] = (buildValue({"XPlacement": shift}), None)
+    return pairs
 
 
 def _position_below_marks(glyf, marks, bases, bold: bool, shear: float) -> dict:
@@ -507,15 +571,25 @@ def _position_below_marks(glyf, marks, bases, bold: bool, shear: float) -> dict:
     return pairs
 
 
-def fit_extreme_marks(rec: BaseTransformRecord, shear: float) -> BaseTransformRecord:
+def fit_extreme_marks(rec: BaseTransformRecord, shear: float, *, round_ring: bool = False) -> BaseTransformRecord:
     """Fit tall stacked accents without shortening the letters underneath."""
     _, lo, _, hi = rec.path.bounds
     if lo >= DESCENDER and hi <= ASCENDER:
         return rec
     top, bottom = ASCENDER - 8, DESCENDER + 8
+    if round_ring:
+        # Scale the ring and acute together around the ring's slant axis.
+        # Compressing only their height turns the ring into a flat oval.
+        ring = max((c for c in rec.path.contours if c.bounds[1] > 1510), key=lambda c: c.area)
+        left, _, right, _ = skia_bounds_unsheared(ring, shear)
+        cx = (left + right) / 2
+
     def project(x, y):
         if hi > ASCENDER and y > 1510:
-            ny = 1510 + (y - 1510) * (top - 1510) / (hi - 1510)
+            scale = (top - 1510) / (hi - 1510)
+            ny = 1510 + (y - 1510) * scale
+            if round_ring:
+                x += (scale - 1) * (x - shear*y - cx)
         elif lo < DESCENDER and y < 0:
             ny = y * bottom / lo
         else:

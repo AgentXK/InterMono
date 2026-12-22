@@ -96,15 +96,24 @@ def build_dotted_zero(engine: MonospaceEngine, orig_adv: int) -> BaseTransformRe
     cx_u = engine.target_center_unsheared()
 
     target_w = 1020.0 if bold else 992.0
-    # Keep the outside width in rhythm with the other figures. Open the
-    # counter as well as shrinking the dot so it stays visible in bold.
+    # Keep the outside width in rhythm with the other figures.
     plain_rec = engine.transform_general_glyph(
         "zero", orig_adv, forced_target_width=target_w,
         extra_weight_boost=-90 if bold else 0,
     )
 
     period_raw = draw_glyph_recording(engine.gs_base, "period")
-    dot_diam = 212.0 if bold else 248.0
+    bowl = plain_rec.path
+    if bold:
+        # Leave daylight on either side of the dot. Only open the counter,
+        # keeping the outer curve, cap overshoot and slant of the digit.
+        outer, inner = sorted(bowl.contours, key=lambda p: p.area, reverse=True)
+        left, _, right, _ = skia_bounds_unsheared(inner, shear)
+        sx = 540 / (right - left)
+        bowl = pathops.Path()
+        bowl.addPath(outer)
+        bowl.addPath(inner.transform(sx, 0, shear*(1-sx), 1, (1-sx)*(left+right)/2, 0))
+    dot_diam = 252.0 if bold else 248.0
     pb = rec_bounds_unsheared(period_raw, shear)
     assert pb is not None
     pw = pb[2] - pb[0]
@@ -118,7 +127,7 @@ def build_dotted_zero(engine: MonospaceEngine, orig_adv: int) -> BaseTransformRe
         target_cy=CAP_HEIGHT * 0.5,
     )
 
-    dotted_raw = pathops.op(plain_rec.path, dot_path, pathops.PathOp.UNION)
+    dotted_raw = pathops.op(bowl, dot_path, pathops.PathOp.UNION)
     dotted_clean = pathops.simplify(dotted_raw, fix_winding=True)
 
     return BaseTransformRecord(fn=plain_rec.fn, path=dotted_clean)
@@ -750,7 +759,7 @@ def build_coding_w(engine: MonospaceEngine, name: str) -> BaseTransformRecord:
     height = X_HEIGHT if small else CAP_HEIGHT
     # Leave a little daylight between the top terminals in runs like www.
     # Lower both inner turns to avoid dark joins at the feet.
-    half = 554 if small else 562
+    half = 516 if small else 520
     stem = 204 if bold else 156
     peak = round((0.89 if small else 0.82) * height)
     turn = (246 if small else 324) if bold else (173 if small else 216)
@@ -761,17 +770,16 @@ def build_coding_w(engine: MonospaceEngine, name: str) -> BaseTransformRecord:
         # At a slant the left foot projects towards the preceding bowl in
         # pW and the upper stroke meets the shoulder in rw. Bring in the
         # ends while keeping both diagonal strokes at their original weight.
-        half = 546
-        if not small:
-            outer = 340
+        half = 528 if small else 520
+        outer = 344 if small else 302
     side = [(-half, height), (-half+stem, height), (-valley, turn), (-mid, peak)]
     points = side + [(-x, y) for x, y in reversed(side)]
     points += [(outer, 0), (outer-foot, 0), (0, under), (foot-outer, 0), (-outer, 0)]
 
     # Allow for the projecting foot and the heavier left side of italic w.
     center = HALF_CELL - k * height + max(0, outer + k * height - half) / 2
-    if k and small:
-        center += 10
+    if k:
+        center += 24
     path = pathops.Path()
     pen = path.getPen()
     for i, (x, y) in enumerate(points):
@@ -820,7 +828,7 @@ def build_coding_capital_M(engine: MonospaceEngine) -> BaseTransformRecord:
     orig_cx = 0.5 * (mb[0] + mb[2]) if mb is not None else 925.0
     orig_w = (mb[2] - mb[0]) if mb is not None else 1490.0
 
-    half_w = 536.0 if bold else 522.0
+    half_w = 524.0 if shear else 510.0
     xl = cx_u - half_w
     xr = cx_u + half_w
 
@@ -872,7 +880,9 @@ def build_dejavu_inter_at(engine: MonospaceEngine, y_offset: float = 0.0) -> Bas
     cx_u = engine.target_center_unsheared()
 
     # Distribute the available space between the outer loop and inner bowl.
-    half_width = 552.0 if bold and not shear else 560.0
+    half_width = 560.0 if shear else 526.0
+    if not shear:
+        cx_u += 14
     x_out_l = cx_u - half_width
     w_out_l = 180.0 if bold else 142.0
     x_in_l = x_out_l + w_out_l
@@ -882,7 +892,7 @@ def build_dejavu_inter_at(engine: MonospaceEngine, y_offset: float = 0.0) -> Bas
     x_stem_l = x_stem_r - w_stem
 
     # Inner single-storey `a` bowl left edge.
-    x_bowl_l = cx_u - (198.0 if bold else 204.0)
+    x_bowl_l = cx_u - (198.0 if bold else 204.0) + (0 if shear else 14)
     w_bowl = 174.0 if bold else 140.0
     x_cnt_l = x_bowl_l + w_bowl
     x_cnt_r = x_stem_l

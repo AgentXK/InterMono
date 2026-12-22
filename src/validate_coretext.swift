@@ -21,9 +21,15 @@ for path in args.dropFirst(5) {
         let line = CTLineCreateWithAttributedString(text)
         let width = CTLineGetTypographicBounds(line, nil, nil, nil)
         let ink = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
-        if width != cell.width || ink.isEmpty || !cell.contains(ink) {
+        let space = pair == "\u{2001}" || pair == "\u{2003}"
+        let runs = CTLineGetGlyphRuns(line) as! [CTRun]
+        let fallback = runs.contains { run in
+            let actual = (CTRunGetAttributes(run) as NSDictionary)[key] as! CTFont
+            return CTFontCopyPostScriptName(actual) != CTFontCopyPostScriptName(font)
+        }
+        if fallback || width != cell.width || (space ? !ink.isEmpty : ink.isEmpty || !cell.contains(ink)) {
             let codes = pair.unicodeScalars.map { String(format: "U+%04X", $0.value) }
-            print("\(url.lastPathComponent) \(codes) width \(width) bounds \(ink)")
+            print("\(url.lastPathComponent) \(codes) width \(width) bounds \(ink) fallback \(fallback)")
             exit(1)
         }
     }

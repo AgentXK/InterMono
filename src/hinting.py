@@ -13,6 +13,8 @@ from fontTools.pens.recordingPen import RecordingPen
 from fontTools.ttLib import TTFont
 from ttfautohint import ttfautohint
 
+from metrics import CELL_HEIGHT, CELL_WIDTH, UPM
+
 
 _DOTTED = "ijіј"  # Latin and Cyrillic pairs
 _MIN_PPEM, _MAX_PPEM = 8, 32
@@ -46,6 +48,9 @@ def _dot_controls(font: TTFont) -> str:
             # Exclude the central dot from stem detection. Its outer bowl
             # still fits the same alignment zones as the other digits.
             controls.append(f"{name} nodir {points}")
+            # Near an integer y the small dot splits across two dim rows.
+            # Align its centre with the bowl's half-pixel at 11 and 14 ppem.
+            controls.append(f"{name} touch {points} yshift 0.375 @ 11,14")
         elif bold:
             # Tweak the whole dot before interpolation, never its x position.
             sizes = "10,16" if ch in "ij" else "10-13"
@@ -124,6 +129,49 @@ def validate_hints(font: TTFont, path: Path) -> None:
     assert actual == expected, (path, "unexpected hint coverage", sorted(actual ^ expected))
 
 
+def _validate_cell_edges(face, path: Path, flags: int, size: int, width: int) -> None:
+    """Rasterize at integer terminal origins, including the rounded advance."""
+    def raster(ch):
+        face.load_char(ch, flags | ft.FT_LOAD_RENDER)
+        glyph = face.glyph
+        bitmap = glyph.bitmap
+        return glyph.bitmap_left, glyph.bitmap_top, bitmap.pitch, bitmap.rows, bitmap.buffer
+
+    # A bit per baseline-relative row makes every ordered ASCII pair cheap
+    # to check. Half coverage distinguishes ink from a faint AA fringe.
+    edges = {}
+    for code in range(33, 127):
+        left, top, pitch, rows, pixels = raster(chr(code))
+        def column(x):
+            pos = x - left
+            if not 0 <= pos < pitch:
+                return 0
+            return sum(1 << (size - top + row) for row in range(rows)
+                       if pixels[row*pitch + pos] >= 128)
+        edges[chr(code)] = column(0), column(width-1)
+
+    for first, (_, end) in edges.items():
+        if not end:
+            continue
+        for second, (start, _) in edges.items():
+            contact = end & start
+            # Three rows form a visible bridge between adjacent stems.
+            assert not (contact & (contact >> 1) & (contact >> 2)), (
+                path, size, first + second, "adjacent strokes")
+    for pair in ("mm", "wm", "ww", "MM", "mW", "pW", "@@"):
+        assert not edges[pair[0]][1] & edges[pair[1]][0], (path, size, pair)
+
+    # A non-empty column can still leave a pale seam in a progress bar.
+    left, top, pitch, rows, pixels = raster("█")
+    assert left == 0 and pitch >= width
+    edge = min(pixels[row*pitch + width-1] for row in range(1, rows-1))
+    assert edge >= 250, (path, size, "block edge", edge)
+    area = CELL_WIDTH * CELL_HEIGHT * (size / UPM) ** 2
+    for i, ch in enumerate("░▒▓", 1):
+        density = sum(raster(ch)[-1]) / (255 * area)
+        assert abs(density - i/4) < 0.01, (path, size, ch, density)
+
+
 def validate_rendered_hints(font: TTFont, path: Path, data: bytes) -> None:
     """Run the embedded instructions, including size-specific branches."""
     face = ft.Face(BytesIO(data))
@@ -138,6 +186,8 @@ def validate_rendered_hints(font: TTFont, path: Path, data: bytes) -> None:
         face.set_pixel_sizes(0, ppem)
         face.load_char(" ", flags)
         advance = face.glyph.advance.x
+        if ppem >= 10:
+            _validate_cell_edges(face, path, flags, ppem, advance // 64)
         for gid, name in glyphs:
             try:
                 face.load_glyph(gid, flags)
