@@ -81,6 +81,12 @@ def _hook(width):
     return _join(path, _head(half, 370, width).transform(-1, 0, 0, 1))
 
 
+def _down_turn(width, half_head):
+    """The long descent and short return of ↲ and ↳ distinguish them from ↵."""
+    return _join(_polygon((-502, 0), (-122, half_head), (-122, -half_head)),
+                 _bar(-154, -width/2, 502, width/2), _bar(502-width, 0, 502, 1070))
+
+
 def extra_arrows(bold: bool) -> dict[str, pathops.Path]:
     """Prompt and math arrows in the same stroke families as the Inter arrows."""
     out = {}
@@ -101,11 +107,10 @@ def extra_arrows(bold: bool) -> dict[str, pathops.Path]:
     out["⇑"] = _straight(1300, 1024, rail, double=True).transform(0, 1, -1, 0)
     out["⇓"] = out["⇑"].transform(1, 0, 0, -1)
     out["⇕"] = _straight(1440, 928, rail, both=True, double=True).transform(0, 1, -1, 0)
-    # A long descent and short return distinguish U+21B2 from U+21B5.
-    h = 350 if bold else 314
-    out["↲"] = _join(_polygon((-502, 0), (-122, h), (-122, -h)),
-                     _bar(-154, -w/2, 502, w/2), _bar(502-w, 0, 502, 1070))
-    out["↦"] = _join(_straight(1136, 850, w), _bar(-568, -441, -568+w, 441))
+    out["↲"] = _down_turn(w, 350 if bold else 314)
+    # Keep the facing vertical bars in ↤↦ separate at small terminal sizes.
+    half = 512
+    out["↦"] = _join(_straight(2*half, 850, w), _bar(-half, -441, -half+w, 441))
     out["↤"] = out["↦"].transform(-1, 0, 0, 1)
     # U+21C4 has the right-pointing arrow on top.
     upper = _straight(1136, 584, rail).transform(translateY=328)
@@ -160,7 +165,8 @@ def make_arrows(bold: bool, cmap: dict[int, str]) -> dict[str, BaseTransformReco
     point = _polygon((-x, 0), (380-x, h), (380-x, -h))
     bend = _join(point, _bar(340-x, -w/2, x, w/2), _bar(x-w, -876, x, 0))
     pair("↰", "↱", bend)
-    pair("↵", "↳", bend.transform(1, 0, 0, -1))
+    put("↵", bend.transform(1, 0, 0, -1))
+    put("↳", _down_turn(w, h).transform(-1, 0, 0, 1))
     down = point.transform(0, 1, -1, 0, x-h, x)
     put("↴", _join(down, _bar(x-h-w/2, 320, x-h+w/2, 1190),
                     _bar(-x, 1190-w, x-h, 1190)))

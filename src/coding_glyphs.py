@@ -1166,6 +1166,33 @@ def _parentheses(engine: MonospaceEngine) -> dict[str, BaseTransformRecord]:
     return pair
 
 
+def _text_quotes(engine: MonospaceEngine) -> dict[str, BaseTransformRecord]:
+    """Use curved quotation marks for prose, leaving ASCII quotes and primes distinct."""
+    bold, k = engine.style.is_bold, engine.shear
+    result = {}
+    # Draw each pair from the same mark. Inter's curved source contours
+    # become the sole Unicode drawings in the output, with no GSUB feature.
+    for single, double, offset in (
+        ("quoteleft", "quotedblleft", 64),
+        ("quoteright", "quotedblright", -64),
+        ("quotesinglbase", "quotedblbase", 64),
+        ("quotereversed", "quotedblreversed", 64),
+    ):
+        raw = draw_glyph_recording(engine.gs_base, single + ".ss03")
+        low = single == "quotesinglbase"
+        top = (320 if bold else 250) if low else CAP_HEIGHT + 16
+        # Pull italic low quotes into the text as well. Without the
+        # correction both lobes can land on adjacent pixels at 10 ppem.
+        center = engine.target_center_unsheared() + offset + k * (240 if low else -600)
+        mark = _scale_contour_unsheared(raw, k, 1.04, 1, center, anchor_ymax=top)
+        result[single] = BaseTransformRecord(lambda x: x, mark)
+        half = 266 if bold else 224
+        pair = mark.transform(translateX=-half)
+        pair.addPath(mark.transform(translateX=half))
+        result[double] = BaseTransformRecord(lambda x: x, pair)
+    return result
+
+
 def build_enlarged_punctuation_and_operators(
     engine: MonospaceEngine,
     hmtx: dict[str, tuple[int, int]],
@@ -1209,11 +1236,13 @@ def build_enlarged_punctuation_and_operators(
             extra_weight_boost=10.0,
         )
 
-    # 3. Share both horizontal edges across the +, - and mathematical minus.
+    # 3. Separate en and em dashes without running into the next letter.
+    # Keep text dashes on the same axis as the mathematical signs.
     axis = OPERATOR_CENTER_Y
     half_stroke = 124 if bold else 84
-    for name, half_width in (("hyphen", 460), ("minus", 470), ("plus", 492)):
-        slope = shear if name == "hyphen" else 0
+    for name, half_width in (("hyphen", 460), ("minus", 470), ("plus", 492),
+                             ("endash", 416), ("figuredash", 478), ("emdash", 508 if bold else 524)):
+        slope = 0 if name in ("plus", "minus") else shear
         center = HALF_CELL - slope * axis
         rule = _rect_unsheared(center - half_width, axis - half_stroke,
                                center + half_width, axis + half_stroke, slope)
@@ -1310,13 +1339,7 @@ def build_enlarged_punctuation_and_operators(
         path=pathops.simplify(pathops.op(q2_left, q2_right, pathops.PathOp.UNION), fix_winding=True),
     )
 
-    # Let paired quotes lean in towards the quoted text. The original
-    # proportional bearings put both opening and closing quotes on the right.
-    for ch, offset in (("‘", 24), ("’", -24), ("“", 24), ("”", -24)):
-        name = engine.static_tt.getBestCmap()[ord(ch)]
-        out[name] = engine.transform_general_glyph(
-            name, hmtx[name][0], x_bias=offset - shear * 360,
-        )
+    out.update(_text_quotes(engine))
 
     if "grave" in hmtx:
         grave_raw = draw_glyph_recording(engine.gs_base, "grave")
@@ -1354,18 +1377,25 @@ def build_enlarged_punctuation_and_operators(
                 center = cx_u - (48 if g_ex == "question" else 0)
                 dx_g = center - orig_dot_cx
                 upper_sx = 1.12 if g_ex == "exclam" else 1.04
+                # Keep the hook clear of the dot even when the inverted
+                # question falls between pixel rows at 11 and 14 ppem.
+                trim = 28 if g_ex == "question" else 0
                 up_path = _scale_contour_unsheared(
                     upper[0],
                     shear,
                     sx=upper_sx,
-                    sy=1.0,
+                    sy=1 - trim / (ub[3] - ub[1]),
                     target_cx_u=0.5 * (ub[0] + ub[2]) + dx_g,
+                    anchor_ymax=ub[3],
                 )
+                # The native bold dot already fills the available space at
+                # small sizes. Further enlargement closes the gap at 15 px.
+                scale = 1.0 if bold else dot_zoom * 0.96
                 lo_path = _scale_contour_unsheared(
                     lower[0],
                     shear,
-                    sx=dot_zoom * 0.96,
-                    sy=dot_zoom * 0.96,
+                    sx=scale,
+                    sy=scale,
                     target_cx_u=center,
                     anchor_ymin=-18.0,
                 )
@@ -1375,6 +1405,11 @@ def build_enlarged_punctuation_and_operators(
                         pathops.op(up_path, lo_path, pathops.PathOp.UNION), fix_winding=True
                     ),
                 )
+                # The inverted pair shares the same weight and dot clearance.
+                # Keep the left curve of italic ¿ away from a preceding low stroke.
+                inset = max(0, out[g_ex].path.bounds[2] + 112 - CELL_WIDTH) if shear else 0
+                inverted = out[g_ex].path.transform(-1, 0, 0, -1, CELL_WIDTH + inset, X_HEIGHT)
+                out[g_ex + "down"] = BaseTransformRecord(lambda x: x, inverted)
 
     # 8. Core math/comparison/pipe operators (`+ = < > | / \`) & delimiters (`( ) [ ] { }`)
     # Match side bearings in strings such as ==, =>, <= and >=.
@@ -1387,11 +1422,13 @@ def build_enlarged_punctuation_and_operators(
     if "bar" in hmtx:
         bar_w = 246.0 if bold else 182.0
         # Match the square brackets. U+2502 still spans the whole row.
-        def bar_at(x: float) -> pathops.Path:
-            return _rect_unsheared(x - bar_w / 2, axis - DELIMITER_HALF_HEIGHT,
-                                    x + bar_w / 2, axis + DELIMITER_HALF_HEIGHT, 0)
+        def bar_at(x: float, bottom=-DELIMITER_HALF_HEIGHT, top=DELIMITER_HALF_HEIGHT) -> pathops.Path:
+            return _rect_unsheared(x - bar_w / 2, axis + bottom, x + bar_w / 2, axis + top, 0)
 
         out["bar"] = BaseTransformRecord(fn=lambda x: x, path=bar_at(HALF_CELL))
+        broken = bar_at(HALF_CELL, top=-200)
+        broken.addPath(bar_at(HALF_CELL, bottom=200))
+        out["brokenbar"] = BaseTransformRecord(lambda x: x, broken)
         if "verticalbardbl" in hmtx:
             # U+2016 contains two bars, not a base with a combining accent.
             offset = bar_w / 2 + 180
@@ -1409,6 +1446,7 @@ def build_enlarged_punctuation_and_operators(
     # braces it is the inside strokes that carry most of the weight.
     for left_g, right_g, sx_d, inset in (
         ("bracketleft", "bracketright", 1.18, 64),
+        ("bracketleft_quill", "bracketright_quill", 1.18, 64),
         ("braceleft", "braceright", 1.12, 6),
     ):
         for name, bias in ((left_g, inset), (right_g, -inset)):
@@ -1420,7 +1458,7 @@ def build_enlarged_punctuation_and_operators(
             mid = (top + bottom) / 2
 
             def center_delimiter(x, y):
-                if name.startswith("brace") and abs(y - mid) < 425:
+                if abs(y - mid) < 425:
                     ny = axis + y - mid
                 else:
                     # Translate both terminals without thinning their strokes.

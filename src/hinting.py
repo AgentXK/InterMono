@@ -13,7 +13,7 @@ from fontTools.pens.recordingPen import RecordingPen
 from fontTools.ttLib import TTFont
 from ttfautohint import ttfautohint
 
-from metrics import CELL_HEIGHT, CELL_WIDTH, UPM
+from metrics import CELL_HEIGHT, CELL_WIDTH, UPM, X_HEIGHT
 
 
 _DOTTED = "ijіј"  # Latin and Cyrillic pairs
@@ -140,7 +140,7 @@ def _validate_cell_edges(face, path: Path, flags: int, size: int, width: int) ->
     # A bit per baseline-relative row makes every ordered pair cheap
     # to check. Half coverage distinguishes ink from a faint AA fringe.
     edges = {}
-    for code in (*range(33, 127), ord("‰")):
+    for code in (*range(33, 127), *map(ord, "‰¡¿“”‘’„‟—–☐☑☒↤↦")):
         left, top, pitch, rows, pixels = raster(chr(code))
         def column(x):
             pos = x - left
@@ -161,8 +161,30 @@ def _validate_cell_edges(face, path: Path, flags: int, size: int, width: int) ->
     for pair in ("mm", "wm", "ww", "MM", "mW", "pW", "@@",
                  "gi", "it", "ti", "in", "tt", "gt", "mt",
                  "ak", "ke", "aj", "ja", "er", "rr", "ro", "rw", "01", "10",
-                 "md", "nd", "pd", "mU", "pU", "0%", "5%", "%%", "0‰", "2‰", "‰‰"):
+                 "md", "nd", "pd", "mU", "pU", "0%", "5%", "%%", "0‰", "2‰", "‰‰",
+                 "m&", "M&", "@&", "n&", "p&", "&&", "m—", "—O", "——", "“T", "y”", "_¿"):
         assert not edges[pair[0]][1] & edges[pair[1]][0], (path, size, pair)
+    for group in ("☐☑☒", "↤↦"):
+        for first in group:
+            for second in group:
+                assert not edges[first][1] & edges[second][0], (path, size, first + second)
+
+    # An open vector gap can disappear when the dot and the hook round to
+    # the same pixel. At least one row near the gap must stay below half ink.
+    for ch in "!?¡¿":
+        _, top, pitch, rows, pixels = raster(ch)
+        gap_y = 400 if ch in "!?" else X_HEIGHT - 400
+        row = top - round(gap_y * size / UPM)
+        assert 0 < row < rows, (path, size, ch)
+        assert min(max(pixels[j*pitch:(j+1)*pitch]) for j in (row-1, row)) < 128, (
+            path, size, ch, "dot contact")
+
+    # Each double quotation mark needs two distinct groups of ink.
+    for ch in "“”„‟":
+        _, _, pitch, _, pixels = raster(ch)
+        columns = [max(pixels[j::pitch]) >= 128 for j in range(pitch)]
+        starts = sum(ink and (j == 0 or not columns[j-1]) for j, ink in enumerate(columns))
+        assert starts == 2, (path, size, ch, "indistinct double quote")
 
     # A non-empty column can still leave a pale seam in a progress bar.
     left, top, pitch, rows, pixels = raster("█")

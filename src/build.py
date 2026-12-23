@@ -25,6 +25,7 @@ from fontTools.cffLib import (
     TopDict,
     TopDictIndex,
 )
+from fontTools.otlLib.maxContextCalc import maxCtxFont
 from fontTools.pens.cu2quPen import Cu2QuPen
 from fontTools.pens.basePen import NullPen
 from fontTools.pens.recordingPen import DecomposingRecordingPen
@@ -69,8 +70,8 @@ from engine import (
     skia_bounds_unsheared,
 )
 from hinting import hint_cff, hint_truetype, validate_hints, validate_rendered_hints
-from optics import (AXIS_SYMBOLS, CAP_TONES, CIRCLED_OPERATORS, ENCLOSING_MARKS, OGONEK_INSET,
-                    balance_letter_spacing, build_compact_signs, center_symbols, fit_extreme_marks,
+from optics import (AXIS_SYMBOLS, CAP_TONES, CIRCLED_OPERATORS, ENCLOSING_MARKS, OGONEK_INSET, SYMBOL_MARGINS,
+                    accepts_mark, balance_letter_spacing, build_compact_signs, center_symbols, fit_extreme_marks,
                     fit_high_accents, fit_italic, fit_side_accents, make_combining_marks,
                     make_symbols, match_accented_bases, remove_collapsed_contours, repair_mark_anchors)
 from repertoire import (ADDITIONS, BRAILLE, EXTRA_ARROWS, MATH_SIGNS, REPERTOIRE, RESTORED,
@@ -96,8 +97,8 @@ from metrics import (
     StyleSpec,
 )
 
-VERSION = "1.228"
-RELEASE_VERSION = "1.2.28"
+VERSION = "1.229"
+RELEASE_VERSION = "1.2.29"
 VERSION_STR = f"Version {VERSION}; Inter Mono v{RELEASE_VERSION} (based on Inter v4.1)"
 OFL_COPYRIGHT = (
     "Copyright (c) 2016-2024 The Inter Project Authors (https://github.com/rsms/inter). "
@@ -239,7 +240,7 @@ def _set_name_table(tt: TTFont, style: StyleSpec) -> None:
         4: full_name,
         5: VERSION_STR,
         6: style.ps_name,
-        11: "https://rsms.me/inter/",
+        11: "https://github.com/AgentXK/InterMono",
         13: "This Font Software is licensed under the SIL Open Font License, Version 1.1.",
         14: "https://openfontlicense.org",
         16: style.family_name,
@@ -340,7 +341,7 @@ def _export_otf_from_paths(
     top_dict.FontMatrix = [1 / UPM, 0, 0, 1 / UPM, 0, 0]
     top_dict.version = VERSION
     top_dict.Notice = OFL_COPYRIGHT
-    top_dict.FullName = style.full_name
+    top_dict.FullName = otf["name"].getDebugName(4)
     top_dict.FamilyName = style.family_name
     top_dict.Weight = "Bold" if style.is_bold else "Regular"
     top_dict.isFixedPitch = 1
@@ -391,6 +392,11 @@ def _export_otf_from_paths(
         charstrings[gname] = cs
 
     top_dict.CharStrings = charstrings
+    # TrueType includes off-curve controls in xMin. CFF sidebearings
+    # follow the actual extrema of the serialized cubic outlines.
+    for name, (advance, _) in hmtx.items():
+        bounds = charstrings[name].calcBounds(charstrings)
+        otf["hmtx"][name] = (advance, math.floor(bounds[0]) if bounds else 0)
     cff.topDictIndex.append(top_dict)
     cff_table.cff = cff
     otf["CFF "] = cff_table
@@ -516,7 +522,7 @@ def compile_style(
         )
     # Open up tight counters and long diagonals without globally widening
     # text. Compensate the stem weight in Inter's variable source first.
-    for ch, target in (("&", 1124), ("√", 1112), ("¥", 1056), ("™", 1088),
+    for ch, target in (("&", 1072), ("√", 1112), ("¥", 1056), ("™", 1088),
                        ("‾", 1104), ("ϕ", 1084), ("ф", 1084)):
         name = cmap[ord(ch)]
         # Leave space for the top-right diagonal in runs such as ¥¥¥.
@@ -525,7 +531,7 @@ def compile_style(
             width = 1020
         records[name] = engine.transform_general_glyph(
             name, orig_hmtx[name][0], forced_target_width=width,
-            x_bias={"&": 28, "¥": -92}.get(ch, 0) if style.is_italic else 0,
+            x_bias=({"&": 28, "¥": -92} if style.is_italic else {"&": 10}).get(ch, 0),
             extra_weight_boost=(-56 if style.is_bold else -8) if ch == "&" else 0,
         )
     records[cmap[0x20A9]] = build_won(engine)
@@ -650,12 +656,13 @@ def compile_style(
     for name in ("J", "Jcircumflex", "uni0248", "uni037F", "uni0408"):
         if name in records:
             records[name] = add_capital_j_bar(records[name], engine)
+    optical_symbols = {cmap[ord(ch)] for ch in SYMBOL_MARGINS}
     for gname, rec in records.items():
         if len(rec.path):
             rec = fit_extreme_marks(rec, k, round_ring=gname == "Aringacute")
             # Include composites, alternate forms and non-Latin scripts. Do
             # this before remapping GPOS so anchors follow the final outlines.
-            if style.is_italic and gname not in zero_width_glyphs:
+            if style.is_italic and gname not in zero_width_glyphs and gname not in optical_symbols:
                 rec = fit_italic(fit_high_accents(rec), k)
             records[gname] = rec
         skia_paths[gname] = rec.path
@@ -766,6 +773,7 @@ def compile_style(
     _sanitize_and_update_gpos(out_tt, records, style.shear)
     restrict_repertoire(out_tt)
     repair_mark_anchors(out_tt, style.shear)
+    out_tt["OS/2"].usMaxContext = maxCtxFont(out_tt)
     hint_truetype(out_tt)
 
     dist_dir = root_dir / "dist"
@@ -1021,9 +1029,10 @@ def _validate_small_forms(font: TTFont, style: StyleSpec, path: Path) -> None:
         height = (inner.bounds[3]-inner.bounds[1]) / (outer.bounds[3]-outer.bounds[1])
         assert (height > 0.44) == style.is_italic, (path, ch, height)
     for ch in "".join(RESTORED.values()):
+        left, right = SYMBOL_MARGINS.get(ch, (0, 0))
         for p in parts(cmap[ord(ch)]):
             x0,y0,x1,y1 = p.bounds
-            assert 0 <= x0 < x1 <= CELL_WIDTH and DESCENDER <= y0 < y1 <= ASCENDER, (path, ch)
+            assert left <= x0 < x1 <= CELL_WIDTH-right and DESCENDER <= y0 < y1 <= ASCENDER, (path, ch)
 
 
 def _validate_optics(font: TTFont, path: Path) -> None:
@@ -1060,9 +1069,9 @@ def _validate_optics(font: TTFont, path: Path) -> None:
             assert font["hmtx"][name][0] == 0, f"{path}: spacing mark {name}"
     solid_widths = {cmap[cp]: width for cp, width in SEPARATOR_EXTENTS.items()}
     solid_widths[cmap[0x2588]] = SOLID_EDGE
-    # These glyphs deliberately join the next terminal cell. Elsewhere a
-    # minimum on each side also protects pairs across mixed styles.
+    # Distinguish joining terminal graphics from bounded optical overhangs.
     joining = {cmap[cp] for cp in (*range(0x2500, 0x25A0), *range(0xE0B0, 0xE0B4))}
+    optical = {cmap[ord(ch)]: margins for ch, margins in SYMBOL_MARGINS.items()}
     for name, (width, bearing) in font["hmtx"].metrics.items():
         if width:
             shape = record_to_skia_path(draw_glyph_recording(gs, name))
@@ -1070,25 +1079,46 @@ def _validate_optics(font: TTFont, path: Path) -> None:
                 continue
             assert _outer_clockwise(shape) == ("glyf" in font), (path, name, "winding")
             l, b, r, t = shape.bounds
-            limit = solid_widths.get(name, CELL_WIDTH)
-            assert 0 <= l < r <= limit and DESCENDER <= b < t <= ASCENDER, (
+            left, right = optical.get(name, (0, 0))
+            limit = solid_widths.get(name, CELL_WIDTH) - right
+            assert left <= l < r <= limit and DESCENDER <= b < t <= ASCENDER, (
                 path, name, shape.bounds
             )
+            if name in optical:
+                assert (l, r) == (left, limit), (path, name, shape.bounds)
             if name not in joining:
-                assert min(l, width-r) >= MIN_SIDE_BEARING, (path, name, l, width-r)
+                left, right = optical.get(name, (MIN_SIDE_BEARING, MIN_SIDE_BEARING))
+                assert l >= left and width-r >= right, (path, name, l, width-r)
                 if "glyf" in font:
                     glyph = font["glyf"][name]
                     assert bearing == glyph.xMin, (path, name, bearing, glyph.xMin)
-                    assert min(bearing, width-glyph.xMax) >= MIN_SIDE_BEARING, (path, name)
+                    assert bearing >= left and width-glyph.xMax >= right, (path, name)
     colon, semi = (sorted(p.bounds[1::2] for p in record_to_skia_path(outlines(ch)).contours)
                    for ch in ":;")
     assert len(colon) == len(semi) == 2 and colon[1] == semi[1], (path, colon, semi)
     assert semi[0] == bounds(",")[1::2], (path, semi)
     assert sum(bounds(":")[1::2]) == X_HEIGHT + 120, (path, colon)
     assert abs((colon[0][1] - colon[0][0]) - (colon[1][1] - colon[1][0])) <= 1, (path, colon)
-    for ch in "()[]{}|‖":
+    for ch in "()[]{}⁅⁆|¦‖":
         assert bounds(ch)[1::2] == (OPERATOR_CENTER_Y - DELIMITER_HALF_HEIGHT,
                                     OPERATOR_CENTER_Y + DELIMITER_HALF_HEIGHT), (path, ch)
+    broken = sorted(p.bounds for p in record_to_skia_path(outlines("¦")).contours)
+    assert len(broken) == 2 and all(p[::2] == bounds("|")[::2] for p in broken), path
+    assert broken[1][1] - broken[0][3] == 400, path
+    for ch, inverted in ("!¡", "?¿"):
+        parts = sorted(p.bounds[1::2] for p in record_to_skia_path(outlines(ch)).contours)
+        flipped = sorted((X_HEIGHT-p.bounds[3], X_HEIGHT-p.bounds[1])
+                         for p in record_to_skia_path(outlines(inverted)).contours)
+        assert len(parts) == 2 and parts[1][0] - parts[0][1] >= 130, (path, ch)
+        assert all(abs(a-b) <= 1 for p, q in zip(parts, flipped, strict=True)
+                   for a, b in zip(p, q)), (path, inverted)
+    for single, double in ("‘“", "’”", "‚„", "‛‟"):
+        assert any(op in ("curveTo", "qCurveTo") for op, _ in outlines(single)), (path, single)
+        left, right = sorted(p.bounds for p in record_to_skia_path(outlines(double)).contours)
+        assert left[1::2] == right[1::2] == bounds(single)[1::2], (path, double)
+        assert right[0] - left[2] >= 90, (path, double)
+    hyphen, en, em = (bounds(ch)[2] - bounds(ch)[0] for ch in "‐–—")
+    assert hyphen + 100 <= en <= em - 160, (path, hyphen, en, em)
     # Verify the actual arms, not only the outer bounds of the plus.
     arm = sorted({p[1] for _, pts in outlines("+") for p in pts if p})[1:-1]
     assert tuple(arm) == bounds("-")[1::2] == bounds("−")[1::2], path
@@ -1103,18 +1133,29 @@ def _validate_optics(font: TTFont, path: Path) -> None:
     for ch in "+-=*<>~±×÷≠≈≤≥−/\\·" + AXIS_SYMBOLS:
         lo, hi = bounds(ch)[1::2]
         assert abs((lo + hi)/2 - OPERATOR_CENTER_Y) < 2, f"{path}: operator {ch}"
-    # Positive bearings keep these signs apart even beside a full block or another
-    # weight, without relying on kerning or contextual alternatives.
-    spaced = ARROWS + "Ww#@%&¥ϕф‖‾™√∫⌦⌫■□▢▲△▶▷►▻▼▽◀◁◄◅◆◇○●★☆⚠"
+    # Ordinary arrows and text retain padding, even beside a full block.
+    spaced = ARROWS + "Ww#@%&¥ϕф‖‾™√∫■□▢▲△▶▷►▻▼▽◀◁◄◅◆◇○●★☆⚠"
     if not font["head"].macStyle & 2:
         spaced += "ЖжӜӝ"
     for ch in spaced:
+        if ch in SYMBOL_MARGINS:  # Shift and Caps Lock have projecting tips.
+            continue
         left, _, right, _ = bounds(ch)
         assert min(left, CELL_WIDTH - right) >= 36, (path, ch, left, right)
-    for ch in "⌦⌫":
+    for ch in "⌦⌫⌧":
         parts = sorted(record_to_skia_path(outlines(ch)).contours, key=lambda p: p.area)
         assert len(parts) == 3 and len(parts[0].points) == 12, (path, ch)
         assert pathops.op(parts[0], parts[1], pathops.PathOp.DIFFERENCE).area == 0, (path, ch)
+        assert parts[-1].bounds[3] - parts[-1].bounds[1] == 1144, (path, ch)
+        l, b, r, t = parts[0].bounds
+        assert abs((r-l) - (t-b)) <= 6, (path, ch)
+    # Test the actual corners of common shortcut sequences. The advance
+    # stays fixed even where the tip of a key extends into the next cell.
+    for pair in ("⌃⌥", "⌃⌘", "⌥⌘", "⌘⌥", "⇧⌘", "⌘⇧", "⌥⇧", "⇧⌥", "⌘⌫",
+                 "⌘⌦", "⌘⏎", "⌥⏎", "⌥⎋", "⌘⎋", "⇧A", "⌘K", "⌘4", "⌘V"):
+        first, second = (record_to_skia_path(outlines(ch)) for ch in pair)
+        overlap = pathops.op(first, second.transform(translateX=CELL_WIDTH), pathops.PathOp.INTERSECTION)
+        assert overlap.area == 0, (path, pair)
     for ch in ARROWS:
         l, b, r, t = bounds(ch)
         assert abs(l+r-CELL_WIDTH) <= 2, (path, ch)
@@ -1153,7 +1194,7 @@ def _validate_optics(font: TTFont, path: Path) -> None:
             assert min(bar[1]-bottom[3], top[1]-bar[3]) >= 72, path
     for ch in "∞⎇⏎¤※":
         l, b, r, t = bounds(ch)
-        lo, hi = {"∞": (1.7, 2.25), "⎇": (1.10, 1.26), "⏎": (1.18, 1.33)}.get(ch, (0.94, 1.06))
+        lo, hi = (1.65, 1.75) if ch == "∞" else (0.94, 1.06)
         assert lo <= (r-l)/(t-b) <= hi, (path, ch, bounds(ch))
     for ch in "℃℉":
         parts = sorted(p.bounds for p in record_to_skia_path(outlines(ch)).contours)
@@ -1174,6 +1215,8 @@ def _validate_technical(font: TTFont, path: Path) -> None:
     def outline(ch):
         return record_to_skia_path(draw_glyph_recording(gs, cmap[ord(ch)]))
 
+    assert sorted((CELL_WIDTH - x, y) for x, y in outline("↲").points) == sorted(outline("↳").points), path
+    assert outline("↲").bounds != outline("↵").bounds, path
     for ch in STATUS_SIGNS + MATH_SIGNS + EXTRA_ARROWS:
         shape = outline(ch)
         l, b, r, t = shape.bounds
@@ -1294,10 +1337,10 @@ def _validate_terminal_grid(font: TTFont, path: Path) -> None:
 def _mark_pairs() -> list[str]:
     chars = [chr(cp) for cp in sorted(REPERTOIRE)]
     marks = [c for c in chars if unicodedata.category(c) == "Mn"]
-    # Exercise every plain letter and decimal digit, including the Greek
-    # and Cyrillic alphabets. Accented bases would be stacked-mark tests.
-    bases = [c for c in chars if unicodedata.category(c) in {"Lu", "Ll", "Lt", "Nd"}
-             and len(unicodedata.normalize("NFD", c)) == 1]
+    # Accented letters have separate stacking tests. Exercise mathematical
+    # bases too, including negated operators with canonical decompositions.
+    bases = [c for c in chars if accepts_mark(c)
+             and (unicodedata.category(c) == "Sm" or len(unicodedata.normalize("NFD", c)) == 1)]
     return [c + mark for c in bases + ["◌"] for mark in marks]
 
 
@@ -1331,7 +1374,7 @@ def _validate_coretext(files: list[Path]) -> None:
 
 
 def _validate_shaping(font: TTFont, path: Path, data: bytes) -> None:
-    """Exercise positioning on decomposed letters."""
+    """Exercise positioning on letters, numbers and mathematical signs."""
     # A pair-positioning rule alone can pass HarfBuzz but trigger fallback
     # mark placement and a larger advance in Core Text.
     cmap = font.getBestCmap()
@@ -1371,6 +1414,10 @@ def _validate_shaping(font: TTFont, path: Path, data: bytes) -> None:
             parts.append(part)
             x += g["ax"]
         assert x == CELL_WIDTH, (path, pair, x)
+        if pair in ("=\u0307", "+\u0307", "≡\u0307", "=\u0323"):
+            _, dot = parts
+            left, _, right, _ = dot.bounds
+            assert abs((left + right) / 2 - HALF_CELL) <= 2, (path, pair, dot.bounds)
         # The horn, cedilla, ogonek and overlay strokes can touch the letter.
         if not any(ord(ch) in (0x31B, 0x327, 0x328, 0x337, 0x338) for ch in pair[1:]):
             for i, a in enumerate(parts):
@@ -1427,6 +1474,7 @@ def validate_compiled_fonts(outputs: list[tuple[StyleSpec, dict[str, Path]]]) ->
             assert f["post"].isFixedPitch == 1
             assert f["OS/2"].panose.bProportion == 9
             assert f["OS/2"].xAvgCharWidth == CELL_WIDTH
+            assert f["OS/2"].usMaxContext == maxCtxFont(f), p
             assert f["hhea"].advanceWidthMax == CELL_WIDTH
             validate_repertoire(f)
             validate_hints(f, p)
@@ -1444,12 +1492,16 @@ def validate_compiled_fonts(outputs: list[tuple[StyleSpec, dict[str, Path]]]) ->
                 assert cp in cmap and hmtx[cmap[cp]][0] == CELL_WIDTH
 
             if fmt == "otf":
-                charstrings = f["CFF "].cff.topDictIndex[0].CharStrings
+                top = f["CFF "].cff.topDictIndex[0]
+                assert top.FullName == f["name"].getDebugName(4), p
+                charstrings = top.CharStrings
                 pen = NullPen()
-                for name, (advance, _) in hmtx.items():
+                for name, (advance, bearing) in hmtx.items():
                     cs = charstrings[name]
                     cs.draw(pen)
                     assert cs.width == advance, f"{p.name}: CFF width mismatch for {name}"
+                    bounds = cs.calcBounds(charstrings)
+                    assert bearing == (math.floor(bounds[0]) if bounds else 0), (p, name, bearing)
 
             if fmt in ("ttf", "otf") and shutil.which("fc-query"):
                 res = subprocess.run(
@@ -1464,8 +1516,8 @@ def validate_compiled_fonts(outputs: list[tuple[StyleSpec, dict[str, Path]]]) ->
                     assert "spacing=100" in line
 
     print(f"  [PASS] All styles and formats: exactly {len(REPERTOIRE)} Unicode code points.")
-    print(f"  [PASS] Non-joining spacing glyphs: at least {MIN_SIDE_BEARING} units on each side.")
-    print("  [PASS] FreeType: 8–32 ppem advances, 10–32 ppem dots, ASCII pairs, block edges and shades.")
+    print(f"  [PASS] Optical margins for {len(SYMBOL_MARGINS)} symbols and {MIN_SIDE_BEARING}-unit minimum for ordinary text.")
+    print("  [PASS] FreeType: 8–32 ppem advances, 10–32 ppem dots, text and symbol pairs, block edges and shades.")
     if shutil.which("hb-shape"):
         print(f"  [PASS] HarfBuzz: {len(_mark_pairs())} mark pairs and {len(_composition_cases())} composition cases per font.")
     _validate_coretext([paths[fmt] for _, paths in outputs for fmt in ("ttf", "otf")])

@@ -18,7 +18,15 @@ CIRCLED_OPERATORS = "⊕⊖⊗⊘⨸"
 OGONEK_INSET = 80
 # Additional tones without a precomposed outline in the shipped repertoire.
 CAP_TONES = {"\u0301": "ĀĪŪȲÁÉÍÓÚÝ", "\u0300": "ĀĪŪȲÀÈÌÒÙỲ", "\u0304": "ÁÉÍÓÚÝ"}
-AXIS_SYMBOLS = "‐‑‒–—•‣▪◦∅∞∶⌘⎋⌧⌫⌦⌥⎇⏏⏎※¤∑∏∫" + CIRCLED_OPERATORS + ARROWS
+AXIS_SYMBOLS = "‐‑‒–—•‣▪◦∅∞∶⌘⌃⌄⌅⎋⌧⌫⌦⌥⎇⏏⏎※¤∑∏∫" + CIRCLED_OPERATORS + ARROWS
+
+# Optical margins in a single 1232-unit advance. Only projecting ends
+# or round shoulders may overhang. Leave room on the flat sides of keys.
+SYMBOL_MARGINS = {
+    "⌫": (-32, 16), "⌦": (16, -32), "⏎": (-32, 16),
+    "⇧": (-16, -16), "⇪": (-16, -16), "⎋": (-16, -16), "※": (-16, -16),
+    "⌘": (20, 20), "∅": (8, 8), "∞": (16, 16), "⏏": (8, 8),
+}
 
 # Symbols that should retain the source aspect ratio. Sizes are measured along
 # the longer dimension, so rotating a triangle doesn't change its optical size.
@@ -28,19 +36,22 @@ _GEOMETRY = {
            "diamondblack diamondwhite uni2605 uni2606 uni26A0"),
     1096: "diamondblack_x uni2600 sun uni2661 heart uni2764 uni2B06 copyright uni2117",
     1012: "dngb_check dngb_ballotx",
-    1072: "circlewhite circleblack currency uni2303 uni2304 uni2305 spaceopenbox uni203F",
-    1136: "uni203B",
-    1100: "uni21E7",
-    1230: "uni21EA",
+    1072: "circlewhite circleblack currency spaceopenbox uni203F",
+    1160: "uni2303 uni2304 uni2305",
+    760: "bullet openbullet trianglebullet",
+    680: "uni25AA",
+    1168: "uni2236",
     1400: "uni21DE uni21DF",
     1220: "uni21BA uni21BB",
-    1610: "summation product",
+    1744: "summation product",
     938: "registered",
     1152: ("uni25EF uni2B1C uni2B24 circleplus uni2296 circlemultiply uni2298 uni2A38 "
-           "uni20DD uni20DE placeofinterestsign uni238B emptyset uni2327 uni2325 "
-           "uni23CF uni2387 uni23CE infinity"),
+           "uni20DD uni20DE"),
 }
 _SYMBOL_SIZES = {n: size for size, group in _GEOMETRY.items() for n in group.split()}
+# The proportional source has flat, wide keys. Specify their vertical
+# dimensions independently so that the counters survive at text sizes.
+_SYMBOL_HEIGHTS = {"⌥": 1192, "⎇": 1192, "⏏": 1112, "⏎": 1200, "∞": 704}
 ENCLOSING_MARKS = {"uni20DD", "uni20DE"}
 
 
@@ -72,36 +83,47 @@ def _integral(engine: MonospaceEngine) -> BaseTransformRecord:
     return BaseTransformRecord(project, record_to_skia_path(src, lambda x, y: (project(x), y)))
 
 
-def _backspace(engine: MonospaceEngine) -> pathops.Path:
-    """Widen the rectangular face of the key without encroaching on its neighbour."""
+def _delete_keys(engine: MonospaceEngine) -> dict[str, pathops.Path]:
+    """Share one frame thickness and an undistorted cross across ⌧ ⌫ ⌦."""
     bold = engine.style.is_bold
     weight = 670 if bold else 510
     src = record_to_skia_path(draw_glyph_recording(engine.get_var_gset(weight), "uni232B"))
     # Unite the intersecting diagonals before extracting the cross.
     cross = min(pathops.simplify(src, fix_winding=True).contours, key=lambda p: p.area)
     l, b, r, t = cross.bounds
-    scale = (460 if bold else 466) / (r-l)
-    cross = cross.transform(scale, 0, 0, scale, HALF_CELL + 84 - scale*(l+r)/2,
+    scale = (540 if bold else 556) / (r-l)
+    cross = cross.transform(scale, 0, 0, scale, HALF_CELL - scale*(l+r)/2,
                             BOX_MID_Y - scale*(b+t)/2)
 
     # Inset the five edges by the same normal distance, including the diagonals.
     key = pathops.Path()
+    clear = pathops.Path()
     pen = key.getPen()
-    slope = 0.8
-    for inset in (0, 122 if bold else 102):
-        h = 430 - inset
-        tip = 40 + inset * (1 + slope**2)**0.5
+    square = clear.getPen()
+    slope = 0.68
+    left, margin = SYMBOL_MARGINS["⌫"]
+    for inset in (0, 142 if bold else 112):
+        h = 572 - inset
+        tip = left + inset * (1 + slope**2)**0.5
         shoulder = tip + slope*h
-        right = CELL_WIDTH - 40 - inset
+        right = CELL_WIDTH - margin - inset
         pen.moveTo((tip, BOX_MID_Y))
         pen.lineTo((shoulder, BOX_MID_Y+h))
         pen.lineTo((right, BOX_MID_Y+h))
         pen.lineTo((right, BOX_MID_Y-h))
         pen.lineTo((shoulder, BOX_MID_Y-h))
         pen.closePath()
-    key.addPath(cross)
-    key.fillType = pathops.FillType.EVEN_ODD
-    return pathops.simplify(key, fix_winding=True)
+        square.moveTo((HALF_CELL-h, BOX_MID_Y+h))
+        square.lineTo((HALF_CELL+h, BOX_MID_Y+h))
+        square.lineTo((HALF_CELL+h, BOX_MID_Y-h))
+        square.lineTo((HALF_CELL-h, BOX_MID_Y-h))
+        square.closePath()
+    key.addPath(cross.transform(translateX=96))
+    clear.addPath(cross)
+    key.fillType = clear.fillType = pathops.FillType.EVEN_ODD
+    back = pathops.simplify(key, fix_winding=True)
+    return {"uni2327": pathops.simplify(clear, fix_winding=True),
+            "uni232B": back, "uni2326": back.transform(-1, 0, 0, 1, CELL_WIDTH, 0)}
 
 
 def make_symbols(engine: MonospaceEngine, cmap: dict[int, str]) -> dict[str, BaseTransformRecord]:
@@ -109,6 +131,10 @@ def make_symbols(engine: MonospaceEngine, cmap: dict[int, str]) -> dict[str, Bas
     if engine.style.is_italic:
         return {}  # inherit the upright partner
     sizes = _SYMBOL_SIZES.copy()
+    margins = {cmap[ord(ch)]: edges for ch, edges in SYMBOL_MARGINS.items() if ch not in "⌫⌦"}
+    heights = {cmap[ord(ch)]: height for ch, height in _SYMBOL_HEIGHTS.items()}
+    for name in margins.keys() | heights.keys():
+        sizes[name] = CELL_WIDTH - sum(margins.get(name, (40, 40)))
     rings = {cmap[ord(ch)] for ch in CIRCLED_OPERATORS + "◯"}
     for u, name in cmap.items():
         if 0x2460 <= u <= 0x24FF:
@@ -118,37 +144,43 @@ def make_symbols(engine: MonospaceEngine, cmap: dict[int, str]) -> dict[str, Bas
             sizes[name] = 1152
     out = make_arrows(engine.style.is_bold, cmap)
     out["integral"] = _integral(engine)
-    backspace = _backspace(engine)
-    out["uni232B"] = BaseTransformRecord(lambda x: x, backspace)
-    out["uni2326"] = BaseTransformRecord(lambda x: x, backspace.transform(-1, 0, 0, 1, CELL_WIDTH, 0))
+    for name, key in _delete_keys(engine).items():
+        out[name] = BaseTransformRecord(lambda x: x, key)
     for name, target in sizes.items():
         if name not in engine.gs_base:
             continue
         # The small inner shapes need a little more weight, but enough white
         # around them even in Bold. Use a single source instance per drawing.
-        if target in (1152, 1220):
+        if name in heights or name in margins or target in (1152, 1220):
             weight = 670 if engine.style.is_bold else 510
         else:
             weight = 720 if engine.style.is_bold else 470
         if name == "uni203B":
             # In the heaviest master the outer dots meet the cross.
-            weight = 535 if engine.style.is_bold else 392
+            weight = 515 if engine.style.is_bold else 374
         if name == "infinity":
-            weight = 730 if engine.style.is_bold else 528
+            weight = 668 if engine.style.is_bold else 470
+        if name in ("bullet", "openbullet", "trianglebullet", "uni25AA", "uni2236"):
+            weight = 700 if engine.style.is_bold else 400
         if name in rings:
             weight = 880 if engine.style.is_bold else 690
         path = record_to_skia_path(draw_glyph_recording(engine.get_var_gset(weight), name))
         x0, y0, x1, y1 = path.bounds
         scale = target / max(x1 - x0, y1 - y0)
-        if name == "uni21EA":
+        if name in margins or name in heights:
+            scale = target / (x1 - x0)
+        sy = heights[name] / (y1 - y0) if name in heights else scale
+        if name in ("summation", "product"):
             scale = min(scale, 1144 / (x1 - x0))
         cx = -HALF_CELL if name in ENCLOSING_MARKS else HALF_CELL
+        if name in margins:
+            cx = margins[name][0] + target / 2
         cy = 1510 - target / 2 if name == "registered" else BOX_MID_Y
-        if name in ("uni2303", "uni2304", "uni2305", "spaceopenbox", "uni203F"):
+        if name in ("spaceopenbox", "uni203F"):
             cy = (y0 + y1) / 2
         tx = cx - (x1 + x0) * scale / 2
-        ty = cy - (y1 + y0) * scale / 2
-        shape = path.transform(scale, 0, 0, scale, tx, ty)
+        ty = cy - (y1 + y0) * sy / 2
+        shape = path.transform(scale, 0, 0, sy, tx, ty)
         if name in rings:
             # Inter's large circle loses much of its stroke when reduced to
             # one cell. Thicken the ring inwards, keeping the symbol clear.
@@ -444,6 +476,10 @@ def make_combining_marks(engine: MonospaceEngine, names: set[str]) -> dict[str, 
     return marks
 
 
+def accepts_mark(ch: str) -> bool:
+    return unicodedata.category(ch) in {"Ll", "Lu", "Lt", "Nd", "Sm"}
+
+
 def repair_mark_anchors(font: TTFont, shear: float) -> None:
     """Complete Inter's partial GPOS base coverage for terminal text.
 
@@ -452,11 +488,11 @@ def repair_mark_anchors(font: TTFont, shear: float) -> None:
     where available and constrain each class to the final one-cell bounds.
     """
     glyf = font["glyf"]
-    letters = {n for cp,n in font.getBestCmap().items()
-               if unicodedata.category(chr(cp)) in {"Ll", "Lu", "Lt", "Nd"}}
+    base_names = {n for cp, n in font.getBestCmap().items() if accepts_mark(chr(cp))}
+    operators = {n for cp, n in font.getBestCmap().items() if unicodedata.category(chr(cp)) == "Sm"}
     # The dotted circle must also accept a mark on its own, in one cell.
     circle = font.getBestCmap()[0x25CC]
-    letters.add(circle)
+    base_names.add(circle)
     table = font["GPOS"].table
     font["GDEF"].table.GlyphClassDef.classDefs["uni030B"] = 3
     pairs = {}
@@ -491,8 +527,14 @@ def repair_mark_anchors(font: TTFont, shear: float) -> None:
                                min(r, x - g.xMax + CELL_WIDTH - 10), min(t, y - g.yMax + ASCENDER - 8))
             existing = {n: rec.BaseAnchor[0] for n, rec in
                         zip(st.BaseCoverage.glyphs, st.BaseArray.BaseRecord)}
+            # A mathematical sign remains upright in italic text. Centre
+            # the mark's ink over the operator rather than a slanted stem.
+            operator_x = HALF_CELL
+            for dot in ("uni0307", "dotbelow"):
+                if dot in anchors:
+                    operator_x += anchors[dot].XCoordinate - (glyf[dot].xMin + glyf[dot].xMax) / 2
             bases = {}
-            for n in existing.keys() | letters:
+            for n in existing.keys() | base_names:
                 g = glyf[n]
                 anchor = existing.get(n)
                 if anchor is not None:
@@ -500,6 +542,8 @@ def repair_mark_anchors(font: TTFont, shear: float) -> None:
                 else:
                     y = max(X_HEIGHT, g.yMax) if "acutecomb" in marks else 0
                     x = HALF_CELL if n == circle else HALF_CELL + shear * (y - ITALIC_PIVOT_Y)
+                    if n in operators:
+                        x = operator_x
                 # The italic i now ends to the right of its original stem.
                 # Attach the ogonek to the terminal, as on italic l.
                 if "uni0328" in marks and (anchor is None or
@@ -531,6 +575,14 @@ def repair_mark_anchors(font: TTFont, shear: float) -> None:
                 pairs.update(_position_below_marks(glyf, marks, bases, bold, shear))
             if "acutecomb" in marks:
                 pairs.update(_position_stacked_accents(font, marks, bases))
+                # The upper hook needs its full clearance. Lower the pair
+                # only when the attached mark would cross the ascender.
+                top = glyf["integral"].yMax
+                for mark, (cls, anchor) in marks.items():
+                    bases["integral"][cls].YCoordinate = top
+                    shift = ASCENDER - 8 - (top + glyf[mark].yMax - anchor.YCoordinate)
+                    if shift < 0:
+                        pairs["integral", mark] = (buildValue({"YPlacement": shift}), None)
                 top_lookup = index
             lookup.SubTable[i] = buildMarkBasePosSubtable(marks, bases, glyph_ids)
 
@@ -538,7 +590,7 @@ def repair_mark_anchors(font: TTFont, shear: float) -> None:
     # anchors Core Text guesses placement and can expand the run's advance.
     overlays = buildMarkBasePosSubtable(
         {n: (0, buildAnchor(0, 0)) for n in ("uni031B", "uni0337", "uni0338")},
-        {n: {0: buildAnchor(CELL_WIDTH, 0)} for n in letters}, glyph_ids)
+        {n: {0: buildAnchor(CELL_WIDTH, 0)} for n in base_names}, glyph_ids)
     # In Core Text the mark follows the base only if the pair placement
     # precedes top attachment. Leave the below-mark lookups ahead of it.
     lookups.insert(top_lookup, buildLookup(buildPairPosGlyphs(pairs, glyph_ids), table="GPOS"))
@@ -608,6 +660,16 @@ def _position_below_marks(glyf, marks, bases, bold: bool, shear: float) -> dict:
     lifts = ((48, 150) if bold else (0, 0)) if shear else ((150, 270) if bold else (40, 240))
     for i, mark in enumerate(("dotbelow", "commabelowcmb")):
         g = glyf[mark]
+        cls, anchor = marks[mark]
+        # Keep large operators centred and lift only the marked pair if
+        # the dot or comma needs more room than the descender allows.
+        for name in ("integral", "summation", "product"):
+            dy = glyf[name].yMin - 80 - g.yMax
+            lift = max(0, DESCENDER + 16 - (g.yMin + dy))
+            bases[name][cls] = buildAnchor(HALF_CELL - (g.xMin + g.xMax)//2 + anchor.XCoordinate,
+                                           anchor.YCoordinate + dy + lift)
+            if lift:
+                pairs[name, mark] = (buildValue({"YPlacement": lift}), None)
         right = CELL_WIDTH - 22 - g.xMax
         # The comma leans into the right stroke of χ. Bias its centre left.
         middle = (624, 575)[i] - round(shear * (770, 860)[i])
@@ -616,7 +678,6 @@ def _position_below_marks(glyf, marks, bases, bold: bool, shear: float) -> dict:
             ("uni04B1", 0, (8, 116)[i] if bold and not shear else 0, right),
             ("chi", 0, ((110, 252) if bold else (0, 100))[i], middle - (g.xMin + g.xMax)//2),
         ):
-            cls, anchor = marks[mark]
             bases[name][cls] = buildAnchor(origin + anchor.XCoordinate,
                                            DESCENDER + 16 - g.yMin + anchor.YCoordinate)
             if shift or lift:

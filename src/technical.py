@@ -68,15 +68,15 @@ def _status(engine, dot):
     out["✕"] = _place(source("multiply", 560 if bold else 366), size=884)
     out["✖"] = _place(source("multiply", heavy), size=976)
 
-    # Inter's private boxed marks have rounded corners. Fit the common
-    # frame and interior separately so neither fills in at terminal sizes.
-    box_weight = 790 if bold else 612
-    check = source("dngb_check.squared", box_weight)
-    cross = source("dngb_ballotx.squared", box_weight)
+    # Leave 104 units on each side for consecutive checkboxes. Keep the
+    # frame stroke and use a heavier master to compensate for a shorter tick.
+    check = source("dngb_check.squared", 885 if bold else 705)
+    cross = source("dngb_ballotx.squared", 790 if bold else 612)
     outer, inner, tick = sorted(check.contours, key=lambda p: p.area, reverse=True)
-    frame = _diff(_place(outer, size=1144), _place(inner, size=872 if bold else 934))
+    side, stroke = 1024, 136 if bold else 105
+    frame = _diff(_place(outer, size=side), _place(inner, size=side - 2*stroke))
     out["☐"] = frame
-    out["☑"] = _union_all([frame, _place(tick, size=674)])
+    out["☑"] = _union_all([frame, _place(tick, size=600)])
     out["☒"] = _union_all([frame, _place(min(cross.contours, key=lambda p: p.area), size=552)])
 
     for right, left, name in (("▸", "◂", "triagrt"), ("▹", "◃", "uni25B7")):
@@ -172,7 +172,8 @@ def _math(bold, get):
     # Cut the second lobe of infinity at the two horizontal tangents.
     infinity = _place(get("∞"))
     loop = _diff(infinity, _rect(300, -512, 800, 512))
-    out["∝"] = _place(loop, size=1056)
+    # Keep the loop close to the new infinity sign in height and stroke.
+    out["∝"] = _place(loop, size=984)
     out["∓"] = get("±").transform(1, 0, 0, -1)
     out["∘"] = _ring(318, 152 if bold else 118)
     out["⋅"] = _place(get("."), size=392 if bold else 320)
