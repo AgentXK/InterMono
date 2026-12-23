@@ -18,7 +18,7 @@ CIRCLED_OPERATORS = "⊕⊖⊗⊘⨸"
 OGONEK_INSET = 80
 # Additional tones without a precomposed outline in the shipped repertoire.
 CAP_TONES = {"\u0301": "ĀĪŪȲÁÉÍÓÚÝ", "\u0300": "ĀĪŪȲÀÈÌÒÙỲ", "\u0304": "ÁÉÍÓÚÝ"}
-AXIS_SYMBOLS = "‐‑‒–—•‣▪◦∅∞∶⌘⌃⌄⌅⎋⌧⌫⌦⌥⎇⏏⏎※¤∑∏∫" + CIRCLED_OPERATORS + ARROWS
+AXIS_SYMBOLS = "‐‑‒–—•‣▪◦∅∞∶⌘⌄⌅⎋⌧⌫⌦⌥⎇⏏⏎※¤∑∏∫" + CIRCLED_OPERATORS + ARROWS
 
 # Optical margins in a single 1232-unit advance. Only projecting ends
 # or round shoulders may overhang. Leave room on the flat sides of keys.
@@ -176,7 +176,11 @@ def make_symbols(engine: MonospaceEngine, cmap: dict[int, str]) -> dict[str, Bas
         if name in margins:
             cx = margins[name][0] + target / 2
         cy = 1510 - target / 2 if name == "registered" else BOX_MID_Y
-        if name in ("spaceopenbox", "uni203F"):
+        if name == "uni2303":
+            # Align the Control tip with capitals in ⌃t. An integer centre
+            # preserves the existing chevron when its vertices are rounded.
+            cy = CAP_HEIGHT - round((y1 - y0) * sy / 2)
+        elif name in ("spaceopenbox", "uni203F"):
             cy = (y0 + y1) / 2
         tx = cx - (x1 + x0) * scale / 2
         ty = cy - (y1 + y0) * sy / 2

@@ -97,8 +97,8 @@ from metrics import (
     StyleSpec,
 )
 
-VERSION = "1.229"
-RELEASE_VERSION = "1.2.29"
+VERSION = "1.230"
+RELEASE_VERSION = "1.2.30"
 VERSION_STR = f"Version {VERSION}; Inter Mono v{RELEASE_VERSION} (based on Inter v4.1)"
 OFL_COPYRIGHT = (
     "Copyright (c) 2016-2024 The Inter Project Authors (https://github.com/rsms/inter). "
@@ -1133,6 +1133,9 @@ def _validate_optics(font: TTFont, path: Path) -> None:
     for ch in "+-=*<>~±×÷≠≈≤≥−/\\·" + AXIS_SYMBOLS:
         lo, hi = bounds(ch)[1::2]
         assert abs((lo + hi)/2 - OPERATOR_CENTER_Y) < 2, f"{path}: operator {ch}"
+    left, bottom, right, top = bounds("⌃")
+    assert top == CAP_HEIGHT and bottom > OPERATOR_CENTER_Y, (path, "⌃", bottom, top)
+    assert left + right == CELL_WIDTH and right - left == 1160, (path, "⌃", left, right)
     # Ordinary arrows and text retain padding, even beside a full block.
     spaced = ARROWS + "Ww#@%&¥ϕф‖‾™√∫■□▢▲△▶▷►▻▼▽◀◁◄◅◆◇○●★☆⚠"
     if not font["head"].macStyle & 2:
@@ -1151,7 +1154,7 @@ def _validate_optics(font: TTFont, path: Path) -> None:
         assert abs((r-l) - (t-b)) <= 6, (path, ch)
     # Test the actual corners of common shortcut sequences. The advance
     # stays fixed even where the tip of a key extends into the next cell.
-    for pair in ("⌃⌥", "⌃⌘", "⌥⌘", "⌘⌥", "⇧⌘", "⌘⇧", "⌥⇧", "⇧⌥", "⌘⌫",
+    for pair in ("⌃t", "⌃C", "⌃⌥", "⌃⌘", "⌥⌘", "⌘⌥", "⇧⌘", "⌘⇧", "⌥⇧", "⇧⌥", "⌘⌫",
                  "⌘⌦", "⌘⏎", "⌥⏎", "⌥⎋", "⌘⎋", "⇧A", "⌘K", "⌘4", "⌘V"):
         first, second = (record_to_skia_path(outlines(ch)) for ch in pair)
         overlap = pathops.op(first, second.transform(translateX=CELL_WIDTH), pathops.PathOp.INTERSECTION)
