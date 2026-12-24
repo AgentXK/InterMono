@@ -36,11 +36,12 @@ from fontTools.ttLib import TTFont, newTable
 
 from arrows import ARROWS
 from box_drawing import (POWERLINE_CPS, SEPARATOR_EXTENTS, SEPARATOR_WIDTH, SOLID_EDGE,
-                         generate_box_and_block_glyphs, generate_powerline_glyphs,
+                         box_overhang, generate_box_and_block_glyphs, generate_powerline_glyphs,
                          parse_box_drawing_arms)
 from coding_glyphs import (
     DIGITS,
     FRACTIONS,
+    FRACTION_RUN,
     SCRIPT_ROLES,
     UNIT_FRACTIONS,
     add_capital_j_bar,
@@ -76,7 +77,7 @@ from optics import (AXIS_SYMBOLS, CAP_TONES, CIRCLED_OPERATORS, ENCLOSING_MARKS,
                     make_symbols, match_accented_bases, remove_collapsed_contours, repair_mark_anchors)
 from repertoire import (ADDITIONS, BRAILLE, EXTRA_ARROWS, MATH_SIGNS, REPERTOIRE, RESTORED,
                         SCRIPT_LETTERS, STATUS_SIGNS, restrict_repertoire, validate_repertoire)
-from technical import additional_glyphs
+from technical import additional_glyphs, pointers
 from metrics import (
     ASCENDER,
     CAP_HEIGHT,
@@ -97,8 +98,8 @@ from metrics import (
     StyleSpec,
 )
 
-VERSION = "1.230"
-RELEASE_VERSION = "1.2.30"
+VERSION = "1.231"
+RELEASE_VERSION = "1.2.31"
 VERSION_STR = f"Version {VERSION}; Inter Mono v{RELEASE_VERSION} (based on Inter v4.1)"
 OFL_COPYRIGHT = (
     "Copyright (c) 2016-2024 The Inter Project Authors (https://github.com/rsms/inter). "
@@ -522,8 +523,7 @@ def compile_style(
         )
     # Open up tight counters and long diagonals without globally widening
     # text. Compensate the stem weight in Inter's variable source first.
-    for ch, target in (("&", 1072), ("√", 1112), ("¥", 1056), ("™", 1088),
-                       ("‾", 1104), ("ϕ", 1084), ("ф", 1084)):
+    for ch, target in (("&", 1072), ("√", 1112), ("¥", 1056), ("ϕ", 1084), ("ф", 1084)):
         name = cmap[ord(ch)]
         # Leave space for the top-right diagonal in runs such as ¥¥¥.
         width = target + (12 if style.is_bold else 0)
@@ -656,7 +656,7 @@ def compile_style(
     for name in ("J", "Jcircumflex", "uni0248", "uni037F", "uni0408"):
         if name in records:
             records[name] = add_capital_j_bar(records[name], engine)
-    optical_symbols = {cmap[ord(ch)] for ch in SYMBOL_MARGINS}
+    optical_symbols = {cmap[ord(ch)] for ch in SYMBOL_MARGINS if ord(ch) in cmap}
     for gname, rec in records.items():
         if len(rec.path):
             rec = fit_extreme_marks(rec, k, round_ring=gname == "Aringacute")
@@ -682,6 +682,7 @@ def compile_style(
     # for private drawings. Replace those mappings before subsetting.
     extra = generate_box_and_block_glyphs(style.is_bold)
     extra.update(generate_powerline_glyphs(style.is_bold))
+    extra.update(pointers(style.is_bold))
     existing_set = set(glyph_order)
     cmap_updates: dict[int, str] = {}
     # Inter shares the letter Δ with the mathematical increment ∆. Give
@@ -1021,7 +1022,7 @@ def _validate_small_forms(font: TTFont, style: StyleSpec, path: Path) -> None:
             l, b, r, t = skia_bounds_unsheared(digit, style.shear)
             assert 375 <= r-l <= 470 and 680 <= t-b <= 725, (path, ch, digit.bounds)
             # Check actual clearance on the diagonal rather than bounding boxes.
-            dx = min(abs(x - HALF_CELL - (y-CAP_HEIGHT/2)*812/CAP_HEIGHT)
+            dx = min(abs(x - HALF_CELL - (y-CAP_HEIGHT/2)*FRACTION_RUN/CAP_HEIGHT)
                      for x, y in digit.points)
             assert dx > (100 if style.is_bold else 88), (path, ch, dx)
     for ch in "aªᵃₐа":
@@ -1072,6 +1073,14 @@ def _validate_optics(font: TTFont, path: Path) -> None:
     # Distinguish joining terminal graphics from bounded optical overhangs.
     joining = {cmap[cp] for cp in (*range(0x2500, 0x25A0), *range(0xE0B0, 0xE0B4))}
     optical = {cmap[ord(ch)]: margins for ch, margins in SYMBOL_MARGINS.items()}
+    # Preserve clearance against both upright and slanted text on either side.
+    assert all(min(pair) > -MIN_SIDE_BEARING for pair in optical.values()), path
+    arms = {}
+    for cp in range(0x2500, 0x2580):
+        left, right = box_overhang(cp)
+        if left or right:
+            arms[cmap[cp]] = (-left, -right)
+    assert len(arms) == 104, path
     for name, (width, bearing) in font["hmtx"].metrics.items():
         if width:
             shape = record_to_skia_path(draw_glyph_recording(gs, name))
@@ -1079,11 +1088,13 @@ def _validate_optics(font: TTFont, path: Path) -> None:
                 continue
             assert _outer_clockwise(shape) == ("glyf" in font), (path, name, "winding")
             l, b, r, t = shape.bounds
-            left, right = optical.get(name, (0, 0))
+            left, right = optical.get(name, arms.get(name, (0, 0)))
             limit = solid_widths.get(name, CELL_WIDTH) - right
             assert left <= l < r <= limit and DESCENDER <= b < t <= ASCENDER, (
                 path, name, shape.bounds
             )
+            if name in arms:
+                assert (not left or l == left) and (not right or r == limit), (path, name)
             if name in optical:
                 assert (l, r) == (left, limit), (path, name, shape.bounds)
             if name not in joining:
@@ -1141,7 +1152,7 @@ def _validate_optics(font: TTFont, path: Path) -> None:
     if not font["head"].macStyle & 2:
         spaced += "ЖжӜӝ"
     for ch in spaced:
-        if ch in SYMBOL_MARGINS:  # Shift and Caps Lock have projecting tips.
+        if ch in SYMBOL_MARGINS:  # Checked against exact margins above.
             continue
         left, _, right, _ = bounds(ch)
         assert min(left, CELL_WIDTH - right) >= 36, (path, ch, left, right)
@@ -1149,13 +1160,13 @@ def _validate_optics(font: TTFont, path: Path) -> None:
         parts = sorted(record_to_skia_path(outlines(ch)).contours, key=lambda p: p.area)
         assert len(parts) == 3 and len(parts[0].points) == 12, (path, ch)
         assert pathops.op(parts[0], parts[1], pathops.PathOp.DIFFERENCE).area == 0, (path, ch)
-        assert parts[-1].bounds[3] - parts[-1].bounds[1] == 1144, (path, ch)
+        assert parts[-1].bounds[3] - parts[-1].bounds[1] == (1144 if ch == "⌧" else 1192), (path, ch)
         l, b, r, t = parts[0].bounds
         assert abs((r-l) - (t-b)) <= 6, (path, ch)
     # Test the actual corners of common shortcut sequences. The advance
     # stays fixed even where the tip of a key extends into the next cell.
     for pair in ("⌃t", "⌃C", "⌃⌥", "⌃⌘", "⌥⌘", "⌘⌥", "⇧⌘", "⌘⇧", "⌥⇧", "⇧⌥", "⌘⌫",
-                 "⌘⌦", "⌘⏎", "⌥⏎", "⌥⎋", "⌘⎋", "⇧A", "⌘K", "⌘4", "⌘V"):
+                 "⌘⌦", "⌘⏎", "⌥⏎", "⇧⏎", "⇧⌫", "⇧⌦", "⇧⎋", "⌥⎋", "⌘⎋", "⇧A", "⌘K", "⌘4", "⌘V"):
         first, second = (record_to_skia_path(outlines(ch)) for ch in pair)
         overlap = pathops.op(first, second.transform(translateX=CELL_WIDTH), pathops.PathOp.INTERSECTION)
         assert overlap.area == 0, (path, pair)
@@ -1167,7 +1178,32 @@ def _validate_optics(font: TTFont, path: Path) -> None:
     for ch, long in zip("←→↔⇐⇒⇔", "⟵⟶⟷⟸⟹⟺"):
         l, b, r, t = bounds(ch)
         ll, lb, lr, lt = bounds(long)
-        assert lr-ll > r-l > t-b > lt-lb, (path, ch, long)
+        assert lr-ll > r-l > t-b == lt-lb, (path, ch, long)
+    # Walk two vertices each way from the tip. This checks the actual
+    # shoulder angles and end cuts independently of shaft length or weight.
+    def shoulders(contour, dx, dy):
+        points = [(dx*x + dy*y, dx*y - dy*x) for x, y in contour.points]
+        i = max(range(len(points)), key=lambda j: points[j][0])
+        tip, axis = points[i]
+        cuts = [points[(i+j) % len(points)] for j in (-2, -1, 1, 2)]
+        return sorted((tip-x, y-axis) for x, y in cuts)
+
+    def contours(ch):
+        return record_to_skia_path(outlines(ch)).contours
+
+    right_arrow, = contours("→")
+    reference = shoulders(right_arrow, 1, 0)
+    for dx, dy, group in ((1, 0, "→↔⟶⟷⇒⇔⟹⟺⇢↦↪"), (-1, 0, "←↔⟵⟷⇐⇔⟸⟺⇠↤↩"),
+                           (0, 1, "↑↕⇑⇕⇡"), (0, -1, "↓↕⇓⇕⇣⤓")):
+        for ch in group:
+            outer = max(contours(ch), key=lambda c: c.area)
+            assert shoulders(outer, dx, dy) == reference, (path, ch)
+    for ch, direction in (("⇄", 1), ("⇆", -1)):
+        lower, upper = sorted(contours(ch), key=lambda c: c.bounds[1])
+        assert shoulders(upper, direction, 0) == shoulders(lower, -direction, 0) == reference, (path, ch)
+    for triangle, pointer in ("▶►", "▷▻", "◀◄", "◁◅"):
+        a, b = bounds(triangle), bounds(pointer)
+        assert a[::2] == b[::2] and a[3]-a[1] > 1.5*(b[3]-b[1]), (path, pointer)
     for ch in "⇔⟺":
         parts = list(record_to_skia_path(outlines(ch)).contours)
         assert len(parts) == 2, (path, ch)
@@ -1175,11 +1211,14 @@ def _validate_optics(font: TTFont, path: Path) -> None:
         top = max(y for p in parts for _, y in p.points)
         ends = [x for p in parts for x, y in p.points if y == top]
         assert max(ends) - min(ends) >= 300, (path, ch)
-        assert min(p.bounds[3] - p.bounds[1] for p in parts) >= 140, (path, ch)
+        assert min(p.bounds[3] - p.bounds[1] for p in parts) >= 176, (path, ch)
     boxes = sorted(c.bounds for c in record_to_skia_path(outlines("…")).contours)
     assert len(boxes) == 3 and all(
         b[0] - a[2] >= 64 for a, b in zip(boxes, boxes[1:])
     ), f"{path}: merged ellipsis dots"
+    dot = min(contours("⚠"), key=lambda p: p.area)
+    l, b, r, t = dot.bounds
+    assert abs((r-l)-(t-b)) <= 2, (path, "⚠", dot.bounds)
     for ch in "○●□■◯⌘⎋∅":
         x0, y0, x1, y1 = bounds(ch)
         assert abs((x1-x0) - (y1-y0)) <= 2, f"{path}: distorted {ch}"
@@ -1224,7 +1263,8 @@ def _validate_technical(font: TTFont, path: Path) -> None:
         shape = outline(ch)
         l, b, r, t = shape.bounds
         axis = X_HEIGHT / 2 if ch == "◌" else OPERATOR_CENTER_Y
-        assert min(l, CELL_WIDTH-r) >= 36 and abs((b+t)/2 - axis) <= 1, (path, ch)
+        left, right = SYMBOL_MARGINS.get(ch, (36, 36))
+        assert l >= left and CELL_WIDTH-r >= right and abs((b+t)/2 - axis) <= 1, (path, ch)
         if ch in EXTRA_ARROWS:
             assert abs(l+r-CELL_WIDTH) <= 1, (path, ch)
         if ch in "⌈⌉⌊⌋⟨⟩":
@@ -1308,8 +1348,9 @@ def _validate_terminal_grid(font: TTFont, path: Path) -> None:
 
     def edges(cp: int):
         pts = [pts[-1] for _, pts in outline(cp) if pts and pts[-1] is not None]
+        left, right = box_overhang(cp)
         return (
-            {y for x, y in pts if x == 0}, {y for x, y in pts if x == CELL_WIDTH},
+            {y for x, y in pts if x == -left}, {y for x, y in pts if x == CELL_WIDTH + right},
             {x for x, y in pts if y == ASCENDER}, {x for x, y in pts if y == DESCENDER},
         )
 
@@ -1370,9 +1411,13 @@ def _validate_coretext(files: list[Path]) -> None:
     ).returncode:
         return
     pairs = _mark_pairs() + _composition_cases()
+    cases = []
+    for pair in pairs:
+        left, right = SYMBOL_MARGINS.get(pair[0], (0, 0))
+        cases.append(f"{min(left, 0)}\t{min(right, 0)}\t{pair}")
     subprocess.run(["swift", Path(__file__).with_name("validate_coretext.swift"),
                     str(UPM), str(CELL_WIDTH), str(DESCENDER), str(CELL_HEIGHT), *files],
-                   input="\n".join(pairs).encode(), check=True)
+                   input="\n".join(cases).encode(), check=True)
     print(f"  [PASS] Core Text: {len(pairs)} shaping cases per desktop font.")
 
 
@@ -1411,7 +1456,9 @@ def _validate_shaping(font: TTFont, path: Path, data: bytes) -> None:
                 shapes[name] = record_to_skia_path(draw_glyph_recording(gs, name))
             part = shapes[name].transform(translateX=x + g["dx"], translateY=g["dy"])
             l, b, r, t = part.bounds
-            assert 0 <= l < r <= CELL_WIDTH and DESCENDER <= b < t <= ASCENDER, (
+            # Only the base glyph may project. Combining marks must stay in the cell.
+            left, right = SYMBOL_MARGINS.get(pair[0], (0, 0)) if g["ax"] else (0, 0)
+            assert min(0, left) <= l < r <= CELL_WIDTH-min(0, right) and DESCENDER <= b < t <= ASCENDER, (
                 path, pair, name, part.bounds
             )
             parts.append(part)

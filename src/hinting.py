@@ -140,7 +140,9 @@ def _validate_cell_edges(face, path: Path, flags: int, size: int, width: int) ->
     # A bit per baseline-relative row makes every ordered pair cheap
     # to check. Half coverage distinguishes ink from a faint AA fringe.
     edges = {}
-    for code in (*range(33, 127), *map(ord, "‰¡¿“”‘’„‟—–☐☑☒↤↦")):
+    outside = {}
+    arrows = "⟵⟶⟷⟸⟹⟺↔⇔⇄⇆"
+    for code in (*range(33, 127), *map(ord, "‰¡¿“”‘’„‟—–☐☑☒↤↦" + arrows)):
         left, top, pitch, rows, pixels = raster(chr(code))
         def column(x):
             pos = x - left
@@ -149,11 +151,19 @@ def _validate_cell_edges(face, path: Path, flags: int, size: int, width: int) ->
             return sum(1 << (size - top + row) for row in range(rows)
                        if pixels[row*pitch + pos] >= 128)
         edges[chr(code)] = column(0), column(width-1)
+        outside[chr(code)] = column(-1), column(width)
 
     for first, (_, end) in edges.items():
-        if not end:
+        if not (end or outside[first][1]):
             continue
         for second, (start, _) in edges.items():
+            if first in arrows or second in arrows:
+                # Test arrows against normal code. Two projecting symbols
+                # can deliberately occupy the same space at the join.
+                if not (first.isascii() or second.isascii()):
+                    continue
+                shared = (end & outside[second][0]) | (outside[first][1] & start)
+                assert not shared, (path, size, first + second, "overlapping ink")
             contact = end & start
             # Three rows form a visible bridge between adjacent stems.
             assert not (contact & (contact >> 1) & (contact >> 2)), (

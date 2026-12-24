@@ -1,8 +1,8 @@
 """Programmatic vector generator for all 160 Box Drawing (U+2500..U+257F)
 and Block Elements (U+2580..U+259F) glyphs for Inter Mono.
 
-Every glyph spans edge-to-edge across the monospace cell:
-- Horizontal: [0, 1232] (center XM = 616)
+All glyphs share the same terminal grid:
+- Horizontal: [0, 1232] (center XM = 616), with slight overlap at solid joins
 - Vertical: [DESCENDER, ASCENDER], centred on the terminal row
 Always upright even in Italic / Bold Italic styles so TUI borders align without gaps.
 """
@@ -21,6 +21,9 @@ Y0 = float(DESCENDER)
 Y1 = float(ASCENDER)
 YM = float(BOX_MID_Y)
 CELL_H = Y1 - Y0
+# A pair of solid arms overlaps by 72 units to cover fractional pixel
+# gaps when the terminal rounds cell origins. Keep the junction fixed.
+BOX_OVERHANG = 36
 POWERLINE_CPS = {0xE0A0, 0xE0A1, 0xE0A2, 0xE0B0, 0xE0B1, 0xE0B2, 0xE0B3}
 # At 13 pt, iTerm2 rounds the 7.82 pt advance to 8 pt. Both triangles
 # use that span for the diagonals, keeping their tips in place.
@@ -181,7 +184,7 @@ def _build_arc(corner: str, half_t: float) -> pathops.Path:
 
     cx = XM + sx * r
     cy = YM + sy * r
-    x_edge = X1 if sx > 0 else X0
+    x_edge = X1 + BOX_OVERHANG if sx > 0 else X0 - BOX_OVERHANG
     y_edge = Y0 if sy < 0 else Y1
 
     p = pathops.Path()
@@ -249,6 +252,7 @@ def _build_diagonal(mode: str, half_t: float) -> pathops.Path:
 def _build_junction(L: int, R: int, U: int, D: int, is_bold: bool) -> pathops.Path:
     """Constructs any combination of arms L, R, U, D in {0=none, 1=light, 2=heavy, 3=double}."""
     h1, h2, do, di = _stroke_params(is_bold)
+    left, right = X0 - BOX_OVERHANG, X1 + BOX_OVERHANG
 
     def outer_h(arm: int) -> float:
         return {0: 0.0, 1: h1, 2: h2, 3: do}[arm]
@@ -259,14 +263,14 @@ def _build_junction(L: int, R: int, U: int, D: int, is_bold: bool) -> pathops.Pa
 
     if L == 3:
         ext_r = do if (R == 3 or U == 3 or D == 3) else outer_h(max(U, D))
-        dbl_bodies.append(_rect(X0, YM - do, XM + ext_r, YM + do))
+        dbl_bodies.append(_rect(left, YM - do, XM + ext_r, YM + do))
         cut_r = (XM + di) if (R == 3 or U == 3 or D == 3) else (XM - outer_h(max(U, D)))
-        dbl_cuts.append(_rect(X0 - 10.0, YM - di, cut_r, YM + di))
+        dbl_cuts.append(_rect(left - 10.0, YM - di, cut_r, YM + di))
     if R == 3:
         ext_l = do if (L == 3 or U == 3 or D == 3) else outer_h(max(U, D))
-        dbl_bodies.append(_rect(XM - ext_l, YM - do, X1, YM + do))
+        dbl_bodies.append(_rect(XM - ext_l, YM - do, right, YM + do))
         cut_l = (XM - di) if (L == 3 or U == 3 or D == 3) else (XM + outer_h(max(U, D)))
-        dbl_cuts.append(_rect(cut_l, YM - di, X1 + 10.0, YM + di))
+        dbl_cuts.append(_rect(cut_l, YM - di, right + 10.0, YM + di))
     if U == 3:
         ext_d = do if (D == 3 or L == 3 or R == 3) else outer_h(max(L, R))
         dbl_bodies.append(_rect(XM - do, YM - ext_d, XM + do, Y1))
@@ -291,7 +295,7 @@ def _build_junction(L: int, R: int, U: int, D: int, is_bold: bool) -> pathops.Pa
             end_x = XM + max(outer_h(U) if U in (1, 2) else 0.0, outer_h(D) if D in (1, 2) else 0.0, hl if R in (1, 2) else 0.0)
             if R == 0 and (U == 3 or D == 3) and not (U == 3 and D == 3):
                 end_x = XM + do
-        s_bodies.append(_rect(X0, YM - hl, end_x, YM + hl))
+        s_bodies.append(_rect(left, YM - hl, end_x, YM + hl))
 
     if R in (1, 2):
         hr = outer_h(R)
@@ -302,7 +306,7 @@ def _build_junction(L: int, R: int, U: int, D: int, is_bold: bool) -> pathops.Pa
             start_x = XM - max(outer_h(U) if U in (1, 2) else 0.0, outer_h(D) if D in (1, 2) else 0.0, hr if L in (1, 2) else 0.0)
             if L == 0 and (U == 3 or D == 3) and not (U == 3 and D == 3):
                 start_x = XM - do
-        s_bodies.append(_rect(start_x, YM - hr, X1, YM + hr))
+        s_bodies.append(_rect(start_x, YM - hr, right, YM + hr))
 
     if U in (1, 2):
         hu = outer_h(U)
@@ -367,6 +371,17 @@ def parse_box_drawing_arms(uname: str) -> tuple[int, int, int, int]:
             elif d == "VERTICAL":
                 U = D = w
     return (L, R, U, D)
+
+
+def box_overhang(cp: int) -> tuple[int, int]:
+    """Return positive left and right extensions for solid horizontal box arms."""
+    if not 0x2500 <= cp < 0x2580:
+        return 0, 0
+    name = unicodedata.name(chr(cp))
+    if "DASH" in name or "DIAGONAL" in name:
+        return 0, 0
+    left, right, _, _ = parse_box_drawing_arms(name)
+    return (BOX_OVERHANG if left else 0, BOX_OVERHANG if right else 0)
 
 
 def _build_shade(density: str) -> pathops.Path:

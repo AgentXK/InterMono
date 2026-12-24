@@ -171,6 +171,7 @@ DIGITS = "zero one two three four five six seven eight nine".split()
 SCRIPT_ROLES = ("sups", "subs")
 FRACTIONS = dict(zip("¼½¾⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞",
                      "14 12 34 13 23 15 25 35 45 16 56 18 38 58 78".split(), strict=True))
+FRACTION_RUN = 956
 UNIT_FRACTIONS = [ch for ch, pair in FRACTIONS.items() if pair[0] == "1"]
 
 
@@ -302,6 +303,21 @@ def build_small_forms(engine: MonospaceEngine, records: dict[str, BaseTransformR
     fraction_digits = dict(figures)
     for digit in DIGITS[2:9]:
         fraction_digits[digit] = grade(digit, 80 if bold else 172)
+    def slash(half):
+        # Keep the same angle in ⁄ and the built-up fractions. The standalone
+        # stroke has a little more weight than the one between the figures.
+        path = pathops.Path()
+        pen = path.getPen()
+        left, right = HALF_CELL - FRACTION_RUN//2, HALF_CELL + FRACTION_RUN//2
+        pen.moveTo((left-half, 0))
+        pen.lineTo((right-half, CAP_HEIGHT))
+        pen.lineTo((right+half, CAP_HEIGHT))
+        pen.lineTo((left+half, 0))
+        pen.closePath()
+        return path
+
+    name = cmap[0x2044]
+    records[name] = BaseTransformRecord(records[name].fn, slash(96 if bold else 78))
     for sign, pair in FRACTIONS.items():
         name = cmap[ord(sign)]
         path = pathops.Path()
@@ -312,17 +328,11 @@ def build_small_forms(engine: MonospaceEngine, records: dict[str, BaseTransformR
             width = {"1": 390, "4": 460, "7": 440}.get(number, 430)
             sx, sy = width / (right - left), height / CAP_HEIGHT
             # In italics tilt each digit about the edge nearest the slash.
-            margin = 92 if number == "1" else 66
+            margin = 64 if number == "1" else 44
             dx = (margin if upper else CELL_WIDTH - margin - width - k*height) - left*sx
             dy = CAP_HEIGHT-height if upper else 0
             path.addPath(src.transform(sx, 0, k*(sy-sx), sy, dx, dy))
-        pen = path.getPen()
-        half = 76 if bold else 61
-        pen.moveTo((210-half, 0))
-        pen.lineTo((1022-half, CAP_HEIGHT))
-        pen.lineTo((1022+half, CAP_HEIGHT))
-        pen.lineTo((210+half, 0))
-        pen.closePath()
+        path.addPath(slash(80 if bold else 64))
         records[name] = BaseTransformRecord(records[name].fn, pathops.simplify(path, fix_winding=True))
 
     if engine.style.is_italic:

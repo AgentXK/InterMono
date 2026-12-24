@@ -8,7 +8,7 @@ from fontTools.pens.recordingPen import RecordingPen
 from fontTools.ttLib import TTFont
 import pathops
 
-from arrows import ARROWS, make_arrows
+from arrows import ARROWS, ARROW_MARGINS, make_arrows
 from engine import (BaseTransformRecord, MonospaceEngine, draw_glyph_recording,
                     record_to_skia_path, skia_bounds_unsheared)
 from metrics import (ASCENDER, BOX_MID_Y, CAP_HEIGHT, CELL_WIDTH, DESCENDER, HALF_CELL, ITALIC_PIVOT_Y,
@@ -18,25 +18,37 @@ CIRCLED_OPERATORS = "⊕⊖⊗⊘⨸"
 OGONEK_INSET = 80
 # Additional tones without a precomposed outline in the shipped repertoire.
 CAP_TONES = {"\u0301": "ĀĪŪȲÁÉÍÓÚÝ", "\u0300": "ĀĪŪȲÀÈÌÒÙỲ", "\u0304": "ÁÉÍÓÚÝ"}
-AXIS_SYMBOLS = "‐‑‒–—•‣▪◦∅∞∶⌘⌄⌅⎋⌧⌫⌦⌥⎇⏏⏎※¤∑∏∫" + CIRCLED_OPERATORS + ARROWS
+AXIS_SYMBOLS = "‐‑‒–—•‣▪◦∅∞∶⌘⌄⌅⎋⌧⌫⌦⌥⎇⏏⏎※¤∑∏∫○●◯▲△▶▷▼▽◀◁◆◇⚠" + CIRCLED_OPERATORS + ARROWS
 
-# Optical margins in a single 1232-unit advance. Only projecting ends
-# or round shoulders may overhang. Leave room on the flat sides of keys.
+# Only this subset is fitted directly from the proportional Inter masters.
+# Other symbols are drawn separately, including arrows and terminal signs.
+_SOURCE_MARGINS = {
+    "⏎": (-28, 24), "⇧": (-16, -16), "⇪": (-16, -16),
+    "⎋": (16, 16), "※": (-16, -16), "⌘": (16, 16),
+    "∞": (16, 16), "⏏": (8, 8), "⚠": (-12, -12),
+    "▶": (16, -8), "▷": (16, -8), "◀": (-8, 16), "◁": (-8, 16),
+    **dict.fromkeys("○●▲△▼▽", (-8, -8)),
+    **dict.fromkeys(CIRCLED_OPERATORS + "◯∅◆◇", (-12, -12)),
+}
+
+# Ink margins in the 1232-unit advance. Negative values are projections.
+# Keep the flat sides of keys and pointers clear of adjacent verticals.
 SYMBOL_MARGINS = {
-    "⌫": (-32, 16), "⌦": (16, -32), "⏎": (-32, 16),
-    "⇧": (-16, -16), "⇪": (-16, -16), "⎋": (-16, -16), "※": (-16, -16),
-    "⌘": (20, 20), "∅": (8, 8), "∞": (16, 16), "⏏": (8, 8),
+    **_SOURCE_MARGINS, **ARROW_MARGINS,
+    "⌫": (-28, 24), "⌦": (24, -28), "‾": (0, 0),
+    "►": (16, -8), "▻": (16, -8), "◄": (-8, 16), "◅": (-8, 16),
+    **dict.fromkeys("◉◎⋯⋰⋱", (-8, -8)),
+    "�": (-12, -12),
 }
 
 # Symbols that should retain the source aspect ratio. Sizes are measured along
 # the longer dimension, so rotating a triangle doesn't change its optical size.
 _GEOMETRY = {
     1056: "filledbox uni25A1 uni25A2 uni2B12 uni2B13",
-    1144: ("triagup triagdn triagrt uni25C0 uni25B3 uni25BD uni25B7 uni25C1 "
-           "diamondblack diamondwhite uni2605 uni2606 uni26A0"),
+    1144: "uni2605 uni2606",
     1096: "diamondblack_x uni2600 sun uni2661 heart uni2764 uni2B06 copyright uni2117",
     1012: "dngb_check dngb_ballotx",
-    1072: "circlewhite circleblack currency spaceopenbox uni203F",
+    1072: "currency spaceopenbox uni203F",
     1160: "uni2303 uni2304 uni2305",
     760: "bullet openbullet trianglebullet",
     680: "uni25AA",
@@ -45,13 +57,15 @@ _GEOMETRY = {
     1220: "uni21BA uni21BB",
     1744: "summation product",
     938: "registered",
-    1152: ("uni25EF uni2B1C uni2B24 circleplus uni2296 circlemultiply uni2298 uni2A38 "
-           "uni20DD uni20DE"),
+    1152: "uni2B1C uni2B24 uni20DD uni20DE",
 }
 _SYMBOL_SIZES = {n: size for size, group in _GEOMETRY.items() for n in group.split()}
 # The proportional source has flat, wide keys. Specify their vertical
 # dimensions independently so that the counters survive at text sizes.
-_SYMBOL_HEIGHTS = {"⌥": 1192, "⎇": 1192, "⏏": 1112, "⏎": 1200, "∞": 704}
+_SYMBOL_HEIGHTS = {
+    "⌥": 1192, "⎇": 1192, "⏏": 1112, "⏎": 1304, "∞": 704, "⚠": 1344,
+    **dict.fromkeys("▲△▼▽", 1184), **dict.fromkeys("▶▷◀◁", 1256),
+}
 ENCLOSING_MARKS = {"uni20DD", "uni20DE"}
 
 
@@ -69,7 +83,7 @@ def _integral(engine: MonospaceEngine) -> BaseTransformRecord:
         if pts:
             prev = pts[-1]
     a, b = sorted(edges)
-    half = 502 if engine.style.is_bold else 480
+    half = 560 if engine.style.is_bold else 544
     shift = HALF_CELL - (a + b) / 2
     hook = half - (b-a) / 2
 
@@ -103,7 +117,7 @@ def _delete_keys(engine: MonospaceEngine) -> dict[str, pathops.Path]:
     slope = 0.68
     left, margin = SYMBOL_MARGINS["⌫"]
     for inset in (0, 142 if bold else 112):
-        h = 572 - inset
+        h = 596 - inset
         tip = left + inset * (1 + slope**2)**0.5
         shoulder = tip + slope*h
         right = CELL_WIDTH - margin - inset
@@ -113,6 +127,7 @@ def _delete_keys(engine: MonospaceEngine) -> dict[str, pathops.Path]:
         pen.lineTo((right, BOX_MID_Y-h))
         pen.lineTo((shoulder, BOX_MID_Y-h))
         pen.closePath()
+        h = 572 - inset
         square.moveTo((HALF_CELL-h, BOX_MID_Y+h))
         square.lineTo((HALF_CELL+h, BOX_MID_Y+h))
         square.lineTo((HALF_CELL+h, BOX_MID_Y-h))
@@ -131,7 +146,7 @@ def make_symbols(engine: MonospaceEngine, cmap: dict[int, str]) -> dict[str, Bas
     if engine.style.is_italic:
         return {}  # inherit the upright partner
     sizes = _SYMBOL_SIZES.copy()
-    margins = {cmap[ord(ch)]: edges for ch, edges in SYMBOL_MARGINS.items() if ch not in "⌫⌦"}
+    margins = {cmap[ord(ch)]: edges for ch, edges in _SOURCE_MARGINS.items()}
     heights = {cmap[ord(ch)]: height for ch, height in _SYMBOL_HEIGHTS.items()}
     for name in margins.keys() | heights.keys():
         sizes[name] = CELL_WIDTH - sum(margins.get(name, (40, 40)))
@@ -144,6 +159,16 @@ def make_symbols(engine: MonospaceEngine, cmap: dict[int, str]) -> dict[str, Bas
             sizes[name] = 1152
     out = make_arrows(engine.style.is_bold, cmap)
     out["integral"] = _integral(engine)
+    # Let successive overlines meet. Keep the heavier bar above capitals.
+    overline = pathops.Path()
+    pen = overline.getPen()
+    top = 1600 + (232 if engine.style.is_bold else 166)
+    pen.moveTo((0, 1600))
+    pen.lineTo((0, top))
+    pen.lineTo((CELL_WIDTH, top))
+    pen.lineTo((CELL_WIDTH, 1600))
+    pen.closePath()
+    out[cmap[0x203E]] = BaseTransformRecord(lambda x: x, overline)
     for name, key in _delete_keys(engine).items():
         out[name] = BaseTransformRecord(lambda x: x, key)
     for name, target in sizes.items():
@@ -185,6 +210,15 @@ def make_symbols(engine: MonospaceEngine, cmap: dict[int, str]) -> dict[str, Bas
         tx = cx - (x1 + x0) * scale / 2
         ty = cy - (y1 + y0) * sy / 2
         shape = path.transform(scale, 0, 0, sy, tx, ty)
+        if name == cmap[ord("⚠")]:
+            # The triangle needs extra height, but the exclamation point's
+            # dot must remain circular. Restore it around its optical centre.
+            body, stem, dot = sorted(shape.contours, key=lambda p: p.area, reverse=True)
+            ratio = (scale/sy)**0.5
+            dx, dy = (sum(dot.bounds[i::2])/2 for i in (0, 1))
+            shape = body.transform()
+            shape.addPath(stem)
+            shape.addPath(dot.transform(1/ratio, 0, 0, ratio, dx*(1-1/ratio), dy*(1-ratio)))
         if name in rings:
             # Inter's large circle loses much of its stroke when reduced to
             # one cell. Thicken the ring inwards, keeping the symbol clear.
@@ -340,7 +374,10 @@ def fit_side_accents(engine: MonospaceEngine, records: dict[str, BaseTransformRe
         ml, _, mr, _ = mark.bounds
         # The right-hand caron is above the bowl, so italic slant costs
         # additional space on that side. The tonos sits on the left.
-        width = CELL_WIDTH - 80 - (mr-ml) - gap
+        # Reclaim the outer whitespace around a projecting tonos before
+        # compressing a broad capital. Leave the caron its original clearance.
+        inset = 40 if ch == "ď" else MIN_SIDE_BEARING
+        width = CELL_WIDTH - 2*inset - (mr-ml) - gap
         if ch == "ď":
             width -= k * X_HEIGHT * 2/3
         body = engine.transform_general_glyph(
@@ -355,6 +392,23 @@ def fit_side_accents(engine: MonospaceEngine, records: dict[str, BaseTransformRe
         dx = HALF_CELL - (l+r)/2
         records[name] = BaseTransformRecord(lambda x, f=body.fn, d=dx: f(x)+d,
                                              shape.transform(translateX=dx))
+
+    # In ĿL and ŀl the dot belongs between the two stems. Keep the feet
+    # unchanged, and allow for the italic stem at half cap height.
+    for ch in ("Ŀ", "ŀ"):
+        if ch == "ŀ" and engine.style.is_bold:
+            continue
+        name = cmap[ord(ch)]
+        rec = records[name]
+        body, dot = sorted(rec.path.contours, key=lambda p: p.area, reverse=True)
+        if ch == "Ŀ":
+            cx = 1024 if k else (1000 if engine.style.is_bold else 996)
+        else:
+            cx = 1064 if k else 1056
+        l, b, r, t = dot.bounds
+        shape = body.transform()
+        shape.addPath(dot.transform(translateX=cx-(l+r)/2, translateY=(CAP_HEIGHT-b-t)/2))
+        records[name] = BaseTransformRecord(rec.fn, shape)
 
     # Share the U's left-offset tilde across horned vowels. The centred
     # tilde nearly touches the horn on Ỡ, especially in Bold Italic.
@@ -401,6 +455,12 @@ def build_compact_signs(engine: MonospaceEngine, records: dict[str, BaseTransfor
         l, b, r, t = src.bounds
         sx, sy = width / (r-l), height / (t-b)
         return src.transform(sx, 0, slope*sy, sy, left-sx*l-slope*sy*b, bottom-sy*b)
+
+    # Make the small TM readable without pushing the M into the next cell.
+    name = cmap[ord("™")]
+    if not k:
+        tm = component(name, 698 if bold else 474, 96, CAP_HEIGHT-644, 1040, 644)
+        records[name] = BaseTransformRecord(lambda x: x, tm)
 
     # Use a distinct small o and a short rule. Pivot the italic N and the
     # raised o independently so the slant doesn't squeeze the o back down.
